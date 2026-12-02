@@ -2,13 +2,15 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Api } from "grammy";
 import {
   confirmPayment, createDb, createPayment, createPlan, getWallet, migrate, registerChannel, upsertOwner, upsertSubscriber,
-  type Sql, acceptRules } from "@obuna/core";
+  type Sql, acceptRules, encryptCard, recordCharge } from "@obuna/core";
 import { MockProvider } from "@obuna/atmos";
 import { runJobs } from "../src/jobs.js";
 
 const url = process.env.TEST_DATABASE_URL;
 const d = url ? describe : describe.skip;
 const ledger = { commissionBps: 1000, holdHours: 0 };
+const cardKey = Buffer.alloc(32, 3);
+const tok = () => encryptCard("tok", cardKey);
 
 d("scheduler", () => {
   let sql: Sql;
@@ -16,6 +18,7 @@ d("scheduler", () => {
     sendMessage: vi.fn(async () => ({})),
     banChatMember: vi.fn(async () => true),
     unbanChatMember: vi.fn(async () => true),
+    createChatInviteLink: vi.fn(async () => ({ invite_link: "https://t.me/+x" })),
   };
   beforeAll(async () => {
     sql = createDb(url!);
@@ -34,18 +37,18 @@ d("scheduler", () => {
     const lapsing = await upsertSubscriber(sql, { id: 20, first_name: "Manual" });
     for (const [s, auto] of [[renewing, true], [lapsing, false]] as const) {
       const { payment } = await createPayment(sql, { subscriberId: s.id, planId: plan.id, provider: "mock", autoRenew: auto });
-      await confirmPayment(sql, payment.id, ledger, { cardToken: auto ? "tok" : null });
+      await confirmPayment(sql, payment.id, ledger, { cardToken: auto ? tok() : null });
     }
     // Both end in 12 hours; payments were "made" 2 days ago.
     await sql`UPDATE subscriptions SET expires_at = now() + interval '12 hours'`;
     await sql`UPDATE payments SET created_at = now() - interval '2 days'`;
 
-    const first = await runJobs({ sql, api: api as unknown as Api, provider: new MockProvider(), ledger, webAppUrl: "https://app" });
+    const first = await runJobs({ sql, api: api as unknown as Api, provider: new MockProvider(), ledger, cardKey, webAppUrl: "https://app" });
     expect(first).toMatchObject({ renewed: 1, renewFailed: 0, reminded: 1, expired: 0 });
     expect((await getWallet(sql, owner.id)).available).toBe(2_700_000); // 3 payments × 9 000 so'm
 
     await sql`UPDATE subscriptions SET expires_at = now() - interval '1 minute' WHERE subscriber_id = ${lapsing.id}`;
-    const second = await runJobs({ sql, api: api as unknown as Api, provider: new MockProvider(), ledger, webAppUrl: "https://app" });
+    const second = await runJobs({ sql, api: api as unknown as Api, provider: new MockProvider(), ledger, cardKey, webAppUrl: "https://app" });
     expect(second).toMatchObject({ renewed: 0, expired: 1 });
     expect(api.banChatMember).toHaveBeenCalledWith(-100, 20);
     expect(api.banChatMember).not.toHaveBeenCalledWith(-100, 10);
@@ -58,15 +61,56 @@ d("scheduler", () => {
     const plan = await createPlan(sql, owner.id, ch.id, { title: "1 oy", duration_days: 30, price: 1_000_000 });
     const s = await upsertSubscriber(sql, { id: 30, first_name: "Auto2" });
     const { payment } = await createPayment(sql, { subscriberId: s.id, planId: plan.id, provider: "mock", autoRenew: true });
-    await confirmPayment(sql, payment.id, ledger, { cardToken: "tok" });
+    await confirmPayment(sql, payment.id, ledger, { cardToken: tok() });
     await sql`UPDATE subscriptions SET expires_at = now() + interval '12 hours' WHERE subscriber_id = ${s.id}`;
     await sql`UPDATE plans SET price = 2_000_000 WHERE id = ${plan.id}`;
     const before = (await getWallet(sql, owner.id)).available;
-    const r = await runJobs({ sql, api: api as unknown as Api, provider: new MockProvider(), ledger, webAppUrl: "https://app" });
+    const r = await runJobs({ sql, api: api as unknown as Api, provider: new MockProvider(), ledger, cardKey, webAppUrl: "https://app" });
     expect(r.renewed).toBe(0);
     expect((await getWallet(sql, owner.id)).available).toBe(before);
     const [sub] = await sql`SELECT auto_renew FROM subscriptions WHERE subscriber_id = ${s.id}`;
     expect(sub!.auto_renew).toBe(false);
     expect(api.sendMessage).toHaveBeenCalledWith(30, expect.stringContaining("narx"), expect.anything());
+  });
+  it("charges the decrypted token, and stops auto-renew when the token cannot be read", async () => {
+    const owner = await upsertOwner(sql, { id: 3, first_name: "Owner3" });
+    const ch = await registerChannel(sql, owner.id, { id: -300, title: "Kanal 3" });
+    await acceptRules(sql, owner.id, ch.id);
+    const plan = await createPlan(sql, owner.id, ch.id, { title: "1 oy", duration_days: 30, price: 1_000_000 });
+    const good = await upsertSubscriber(sql, { id: 40, first_name: "Good" });
+    const bad = await upsertSubscriber(sql, { id: 41, first_name: "Bad" });
+    for (const [s, token] of [[good, tok()], [bad, encryptCard("tok", Buffer.alloc(32, 9))]] as const) {
+      const { payment } = await createPayment(sql, { subscriberId: s.id, planId: plan.id, provider: "mock", autoRenew: true });
+      await confirmPayment(sql, payment.id, ledger, { cardToken: token });
+    }
+    await sql`UPDATE subscriptions SET expires_at = now() + interval '12 hours' WHERE channel_id = ${ch.id}`;
+    const provider = new MockProvider();
+    const charge = vi.spyOn(provider, "chargeToken");
+    const r = await runJobs({ sql, api: api as unknown as Api, provider, ledger, cardKey, webAppUrl: "https://app" });
+    expect(r).toMatchObject({ renewed: 1, renewFailed: 1 });
+    expect(charge).toHaveBeenCalledTimes(1);
+    expect(charge.mock.calls[0]![0].cardToken).toBe("tok");
+    const [s] = await sql`SELECT auto_renew FROM subscriptions WHERE subscriber_id = ${bad.id}`;
+    expect(s!.auto_renew).toBe(false);
+  });
+
+  it("books charges whose booking failed and sends the subscriber the link", async () => {
+    const owner = await upsertOwner(sql, { id: 4, first_name: "Owner4" });
+    const ch = await registerChannel(sql, owner.id, { id: -400, title: "Kanal 4" });
+    await acceptRules(sql, owner.id, ch.id);
+    const plan = await createPlan(sql, owner.id, ch.id, { title: "1 oy", duration_days: 30, price: 1_000_000 });
+    const s = await upsertSubscriber(sql, { id: 50, first_name: "Lost" });
+    const { payment } = await createPayment(sql, { subscriberId: s.id, planId: plan.id, provider: "mock", autoRenew: false });
+    await sql`UPDATE payments SET status = 'confirming' WHERE id = ${payment.id}`; // the request died after charging
+    await recordCharge(sql, payment.id, "mock:lost-1");
+    await sql`UPDATE payments SET charged_at = now() - interval '10 minutes' WHERE id = ${payment.id}`;
+    const before = (await getWallet(sql, owner.id)).available;
+    const r = await runJobs({ sql, api: api as unknown as Api, provider: new MockProvider(), ledger, cardKey, webAppUrl: "https://app" });
+    expect(r.reconciled).toBe(1);
+    expect((await getWallet(sql, owner.id)).available).toBe(before + 900_000);
+    expect(api.createChatInviteLink).toHaveBeenCalledWith(-400, expect.anything());
+    expect(api.sendMessage).toHaveBeenCalledWith(4, expect.stringContaining("Yangi to'lov"));
+    const again = await runJobs({ sql, api: api as unknown as Api, provider: new MockProvider(), ledger, cardKey, webAppUrl: "https://app" });
+    expect(again.reconciled).toBe(0);
   });
 });

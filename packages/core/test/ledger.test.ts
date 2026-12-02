@@ -4,6 +4,7 @@ import {
   encryptCard, expireDue, getWallet, hasActiveAccess, markPaymentPendingOtp, markWithdrawalPaid, MAX_OTP_ATTEMPTS, migrate,
   registerChannel, rejectWithdrawal, releasePaymentClaim, requestWithdrawal, upsertOwner, upsertSubscriber, assertCheckoutRate,
   updateChannel, createPlan as addPlan, createPromo, resolvePromo, listPromos, setPromoActive, getPlan, startTrial, acceptRules, screenText, screenChannel, reportChannel, setModeration, listModeration,
+  recordCharge, markPaymentFailed, listUnbookedCharges, encryptLegacySecrets, isEncrypted,
   type Sql,
 } from "../src/index.js";
 
@@ -308,5 +309,48 @@ d("virtual cashbox", () => {
     const w = await getWallet(sql, owner.id);
     expect(w.available).toBe(0);
     expect(w.pending).toBe(4_410_000);
+  });
+  it("takes no new subscribers while a channel is in review, but lets paying ones renew", async () => {
+    const { channel, plan, sub } = await setup();
+    await pay(sub.id, plan.id); // Aziz paid before the review
+    const newcomer = await upsertSubscriber(sql, { id: 333, first_name: "Yangi" });
+    await updateChannel(sql, channel.owner_id, channel.id, { trialDays: 3 });
+    await sql`UPDATE channels SET moderation = 'pending' WHERE id = ${channel.id}`;
+    await expect(createPayment(sql, { subscriberId: newcomer.id, planId: plan.id, provider: "mock", autoRenew: false }))
+      .rejects.toThrow(/tekshiruvda/);
+    await expect(startTrial(sql, newcomer.id, channel.id)).rejects.toThrow(/tekshiruvda/);
+    const r = await pay(sub.id, plan.id);
+    expect(r.wasActive).toBe(true);
+  });
+
+  it("books a recorded charge even after a failed booking, and never marks it failed", async () => {
+    const { owner, plan, sub } = await setup();
+    const { payment } = await createPayment(sql, { subscriberId: sub.id, planId: plan.id, provider: "mock", autoRenew: false });
+    await recordCharge(sql, payment.id, "mock:tx-1");
+    await markPaymentFailed(sql, payment.id, "db went away"); // what the old renewal path did
+    expect((await sql`SELECT status FROM payments WHERE id = ${payment.id}`)[0]!.status).toBe("created");
+    expect(await listUnbookedCharges(sql)).toHaveLength(0); // too fresh: the charging request may still finish
+    await sql`UPDATE payments SET charged_at = now() - interval '10 minutes' WHERE id = ${payment.id}`;
+    const [u] = await listUnbookedCharges(sql);
+    expect(u).toMatchObject({ payment_id: payment.id, subscriber_tg_id: 222 });
+    const r = await confirmPayment(sql, payment.id, cfg);
+    expect(r.payment.provider_tx_id).toBe("mock:tx-1");
+    expect((await getWallet(sql, owner.id)).available).toBe(4_410_000);
+    expect(await listUnbookedCharges(sql)).toHaveLength(0);
+  });
+
+  it("encrypts card tokens and payout cards left in the clear by older versions", async () => {
+    const { owner, plan, sub } = await setup();
+    const { payment } = await createPayment(sql, { subscriberId: sub.id, planId: plan.id, provider: "mock", autoRenew: true });
+    await confirmPayment(sql, payment.id, cfg, { cardToken: "plain-token" });
+    await sql`INSERT INTO withdrawals (owner_id, amount, card_number, status) VALUES (${owner.id}, 1000000, '8600123456784417', 'pending')`;
+    expect(await encryptLegacySecrets(sql, KEY)).toEqual({ tokens: 1, cards: 1 });
+    const [s] = await sql<{ card_token: string }[]>`SELECT card_token FROM subscriptions`;
+    expect(isEncrypted(s!.card_token)).toBe(true);
+    expect(decryptCard(s!.card_token, KEY)).toBe("plain-token");
+    const [w] = await sql<{ card_number: string; card_enc: string }[]>`SELECT card_number, card_enc FROM withdrawals`;
+    expect(w!.card_number).toBe("4417");
+    expect(decryptCard(w!.card_enc, KEY)).toBe("8600123456784417");
+    expect(await encryptLegacySecrets(sql, KEY)).toEqual({ tokens: 0, cards: 0 }); // idempotent
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { missingChannelRights, missingGroupRights, splitStartPayload } from "../src/handlers.js";
+import { missingChannelRights, missingGroupRights, splitStartPayload, supportReplyTarget } from "../src/handlers.js";
 
 describe("missingChannelRights", () => {
   it("accepts a channel admin with every right, where can_restrict_members is false", () => {
@@ -24,5 +24,16 @@ describe("missingGroupRights", () => {
     expect(missingGroupRights({ can_invite_users: true, can_restrict_members: true })).toEqual([]);
     expect(missingGroupRights({ can_invite_users: true, can_restrict_members: false })).toHaveLength(1);
     expect(missingGroupRights({})).toHaveLength(2);
+  });
+});
+
+describe("supportReplyTarget", () => {
+  it("takes the sender id from the end of the header line", () => {
+    expect(supportReplyTarget("💬 Ali @ali (id 12345):\nSalom")).toBe(12345);
+  });
+  it("ignores an id written into the sender's name or message", () => {
+    expect(supportReplyTarget("💬 Ali (id 999): (id 12345):\nSalom (id 777):")).toBe(12345);
+    expect(supportReplyTarget("Yuborildi.")).toBeNull();
+    expect(supportReplyTarget(undefined)).toBeNull();
   });
 });

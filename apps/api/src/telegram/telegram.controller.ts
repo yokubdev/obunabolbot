@@ -115,7 +115,7 @@ export class TelegramController implements OnModuleInit, OnApplicationBootstrap,
     this.jobsRunning = true;
     try {
       const s = await this.runJobs();
-      if (s.renewed || s.renewFailed || s.reminded || s.expired) this.log.log(`jobs ${JSON.stringify(s)}`);
+      if (s.reconciled || s.renewed || s.renewFailed || s.reminded || s.expired) this.log.log(`jobs ${JSON.stringify(s)}`);
     } catch (e) {
       this.log.error(`jobs failed: ${(e as Error).message}`);
     } finally {
@@ -129,6 +129,7 @@ export class TelegramController implements OnModuleInit, OnApplicationBootstrap,
       api: this.bot.api,
       provider: this.provider,
       ledger: { commissionBps: this.cfg.commissionBps, holdHours: this.cfg.holdHours, newChannelHoldHours: this.cfg.newChannelHoldHours },
+      cardKey: this.cfg.cardKey,
       webAppUrl: this.cfg.webAppUrl,
       log: (m) => this.log.warn(m),
     });

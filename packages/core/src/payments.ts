@@ -3,7 +3,7 @@ import { AppError, notFound } from "./errors.js";
 import { commissionFor } from "./money.js";
 import { getChannel, getPlan } from "./channels.js";
 import { resolvePromo, type AppliedPromo } from "./promos.js";
-import { assertCanSell, NEW_CHANNEL_DAYS } from "./moderation.js";
+import { assertCanSellTo, NEW_CHANNEL_DAYS } from "./moderation.js";
 import type { Channel, Payment, Plan, Subscription } from "./types.js";
 
 export interface LedgerConfig {
@@ -22,7 +22,7 @@ export async function createPayment(
   const plan = await getPlan(sql, args.planId);
   if (!plan.is_active) throw new AppError("plan_inactive", "Bu tarif hozir sotilmayapti");
   const channel = await getChannel(sql, plan.channel_id);
-  assertCanSell(channel);
+  await assertCanSellTo(sql, channel, args.subscriberId);
   const promo = args.promoCode ? await resolvePromo(sql, plan, args.promoCode, args.subscriberId) : null;
   const [payment] = await sql<Payment[]>`
     INSERT INTO payments (subscriber_id, channel_id, plan_id, amount, list_price, promo_code_id, provider, status, auto_renew)
@@ -124,9 +124,34 @@ export async function stopAutoRenew(sql: Sql, subscriptionId: number): Promise<v
   await sql`UPDATE subscriptions SET auto_renew = false WHERE id = ${subscriptionId}`;
 }
 
+/** A payment whose card was charged is never marked failed: it is booked (now or by the scheduler). */
 export async function markPaymentFailed(sql: Sql, id: number, error: string): Promise<void> {
-  await sql`UPDATE payments SET status = 'failed', error = ${error} WHERE id = ${id} AND status <> 'paid'`;
+  await sql`UPDATE payments SET status = 'failed', error = ${error}
+            WHERE id = ${id} AND status <> 'paid' AND charged_tx_id IS NULL`;
 }
+
+/**
+ * Writes down that the provider charged the card, before the ledger is booked. If booking fails,
+ * claimUnbookedCharges finds the payment and the scheduler books it, so no charge goes unrecorded.
+ */
+export async function recordCharge(sql: Sql, id: number, providerTxId: string): Promise<void> {
+  await sql`UPDATE payments SET charged_tx_id = ${providerTxId}, charged_at = now()
+            WHERE id = ${id} AND status <> 'paid'`;
+}
+
+export interface UnbookedCharge {
+  payment_id: number;
+  subscriber_tg_id: number;
+  subscriber_name: string;
+}
+
+/** Charged payments still not booked a few minutes later (the request that charged them failed or died). */
+export const listUnbookedCharges = (sql: Sql, olderThanMinutes = 5) => sql<UnbookedCharge[]>`
+  SELECT p.id AS payment_id, sb.tg_id AS subscriber_tg_id, sb.name AS subscriber_name
+  FROM payments p JOIN subscribers sb ON sb.id = p.subscriber_id
+  WHERE p.charged_tx_id IS NOT NULL AND p.status <> 'paid'
+    AND p.charged_at < now() - make_interval(mins => ${olderThanMinutes})
+  ORDER BY p.id LIMIT 100`;
 
 export interface ConfirmResult {
   payment: Payment;
@@ -160,13 +185,15 @@ export async function confirmPayment(
         SELECT * FROM subscriptions WHERE subscriber_id = ${payment.subscriber_id} AND channel_id = ${payment.channel_id}`;
       return { payment, subscription: sub!, channel: channel!, alreadyPaid: true, wasActive: true };
     }
-    if (payment.status === "failed") throw new AppError("payment_failed", "To'lov bekor qilingan");
+    // A recorded charge is booked whatever happened to the payment row since.
+    const charged = payment.charged_tx_id !== null;
+    if (payment.status === "failed" && !charged) throw new AppError("payment_failed", "To'lov bekor qilingan");
     // Never book money for a payment that the provider has not been asked to charge.
-    if (payment.status === "pending_otp") throw new AppError("bad_state", "To'lov tasdiqlanmagan");
+    if (payment.status === "pending_otp" && !charged) throw new AppError("bad_state", "To'lov tasdiqlanmagan");
 
     const [paid] = await tx<Payment[]>`
       UPDATE payments SET status = 'paid', paid_at = now(),
-        provider_tx_id = COALESCE(${opts.providerTxId ?? null}, provider_tx_id)
+        provider_tx_id = COALESCE(${opts.providerTxId ?? null}, charged_tx_id, provider_tx_id)
       WHERE id = ${paymentId} RETURNING *`;
     if (payment.promo_code_id !== null)
       await tx`UPDATE promo_codes SET used_count = used_count + 1 WHERE id = ${payment.promo_code_id}`;
