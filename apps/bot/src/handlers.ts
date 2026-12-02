@@ -52,6 +52,16 @@ export function splitStartPayload(payload: string): [string, string | null] {
   return [payload.slice(0, i), /^[A-Z0-9_]{3,20}$/.test(promo) ? promo : null];
 }
 
+/**
+ * Whom an operator's reply goes to: the id at the end of the first line of the forwarded message
+ * ("💬 <name> @user (id 123):"). The sender's name comes earlier on that line and can contain
+ * "(id …)" text of its own, so only the line's last match counts.
+ */
+export function supportReplyTarget(text: string | undefined): number | null {
+  const m = text?.split("\n", 1)[0]?.match(/\(id (\d+)\):$/);
+  return m ? Number(m[1]) : null;
+}
+
 export function registerHandlers(bot: Bot, d: BotDeps) {
   const app = (path: string) => `${d.webAppUrl}${path}`;
   const admins = d.platformAdminIds ?? [];
@@ -184,15 +194,16 @@ export function registerHandlers(bot: Bot, d: BotDeps) {
     if (ctx.chat.type !== "private" || ctx.message.text.startsWith("/")) return next();
     const reply = ctx.message.reply_to_message;
     if (admins.includes(ctx.from.id) && reply?.from?.id === ctx.me.id) {
-      const to = reply.text?.match(/\(id (\d+)\)/)?.[1];
+      const to = supportReplyTarget(reply.text);
       if (to) {
-        await ctx.api.sendMessage(Number(to), `💬 Qo'llab-quvvatlash: ${ctx.message.text}`);
+        await ctx.api.sendMessage(to, `💬 Qo'llab-quvvatlash: ${ctx.message.text}`);
         await ctx.reply("Yuborildi.");
         return;
       }
     }
     if (!admins.length) return next();
-    const name = [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(" ");
+    // One line: the name is the sender's to choose, so it must not be able to add lines of its own.
+    const name = [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(" ").replace(/\s+/g, " ");
     const handle = ctx.from.username ? ` @${ctx.from.username}` : "";
     await tellAdmins(`💬 ${name}${handle} (id ${ctx.from.id}):\n${ctx.message.text.slice(0, 3500)}\n\nJavob uchun shu xabarga reply qiling.`);
     await ctx.reply("Xabaringiz qo'llab-quvvatlashga yuborildi. Javob shu yerga keladi.");

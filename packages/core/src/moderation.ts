@@ -89,6 +89,27 @@ export function assertCanSell(c: Channel): void {
   if (!c.rules_accepted_at) throw new AppError("rules_not_accepted", "Kanal egasi hali platforma qoidalariga rozilik bermagan");
 }
 
+const inReview = () => new AppError("channel_in_review", "Kanal tekshiruvda, yangi obunachilar vaqtincha qabul qilinmaydi");
+
+/**
+ * assertCanSell for one subscriber. A channel in review (flagged words, reports) takes no new
+ * subscribers until a moderator looks at it; people with a paid, active subscription may still renew.
+ */
+export async function assertCanSellTo(sql: Sql, c: Channel, subscriberId: number): Promise<void> {
+  assertCanSell(c);
+  if (c.moderation !== "pending") return;
+  const [s] = await sql`
+    SELECT 1 FROM subscriptions
+    WHERE subscriber_id = ${subscriberId} AND channel_id = ${c.id} AND status = 'active' AND NOT is_trial`;
+  if (!s) throw inReview();
+}
+
+/** Free trials are new subscribers by definition. */
+export function assertCanStartTrial(c: Channel): void {
+  assertCanSell(c);
+  if (c.moderation === "pending") throw inReview();
+}
+
 /** A subscriber's report. One per subscriber per channel; a repeat updates the reason. */
 export async function reportChannel(
   sql: Sql, channelId: number, subscriberId: number, reason: ReportReason, note: string,

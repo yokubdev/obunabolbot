@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger } from "@nestjs/common";
 import type { Api } from "grammy";
 import {
   AppError, assertCheckoutRate, claimPaymentForConfirm, commissionFor, confirmPayment, createPayment, getPayment, getPlan,
-  markPaymentFailed, markPaymentPendingOtp, releasePaymentClaim, resolvePromo, sessionIdOf, startTrial, getChannel, displayName, upsertSubscriber, type Sql, type TgUser,
+  encryptCard, markPaymentFailed, markPaymentPendingOtp, recordCharge, releasePaymentClaim, resolvePromo, sessionIdOf, startTrial, getChannel, displayName, upsertSubscriber, type Sql, type TgUser,
 } from "@obuna/core";
 import { ProviderError, type CardPaymentProvider } from "@obuna/atmos";
 import { grantAccess, notifyOwnerSale, notifyRenewed } from "@obuna/telegram";
@@ -91,10 +91,20 @@ export class CheckoutService {
       else await markPaymentFailed(this.sql, paymentId, (e as Error).message);
       throw e;
     }
-    const result = await confirmPayment(
-      this.sql, paymentId, { commissionBps: this.cfg.commissionBps, holdHours: this.cfg.holdHours, newChannelHoldHours: this.cfg.newChannelHoldHours },
-      { providerTxId: charged.providerTxId, cardToken: claimed.auto_renew ? charged.cardToken : null },
-    );
+    // The card is charged now: from here on the payment must end up booked, never failed.
+    let result: Awaited<ReturnType<typeof confirmPayment>>;
+    try {
+      await recordCharge(this.sql, paymentId, charged.providerTxId);
+      result = await confirmPayment(
+        this.sql, paymentId, { commissionBps: this.cfg.commissionBps, holdHours: this.cfg.holdHours, newChannelHoldHours: this.cfg.newChannelHoldHours },
+        // Saved tokens charge without an SMS code, so they are stored encrypted like payout cards.
+        { providerTxId: charged.providerTxId, cardToken: claimed.auto_renew ? encryptCard(charged.cardToken, this.cfg.cardKey) : null },
+      );
+    } catch (e) {
+      // The scheduler books recorded charges it finds unbooked; the subscriber gets the link then.
+      this.log.error(`payment ${paymentId} charged (${charged.providerTxId}) but not booked: ${(e as Error).message}`);
+      throw new AppError("in_progress", "To'lov qabul qilindi va tasdiqlanmoqda. Kanal havolasi bir necha daqiqada botga keladi", 409);
+    }
     if (!result.alreadyPaid) await this.notify(result, user);
     return this.fulfilled(paymentId);
   }

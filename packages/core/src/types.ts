@@ -29,6 +29,8 @@ export interface Payment {
   provider: string; provider_tx_id: string | null;
   status: "created" | "pending_otp" | "confirming" | "paid" | "failed"; auto_renew: boolean; otp_attempts: number;
   error: string | null; created_at: Date; paid_at: Date | null;
+  /** Set as soon as the provider confirms the charge, before booking. */
+  charged_tx_id: string | null; charged_at: Date | null;
 }
 export interface Withdrawal {
   id: number; owner_id: number; amount: number; /** Last 4 digits only. */ card_number: string; card_enc: string | null;

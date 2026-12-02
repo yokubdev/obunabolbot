@@ -1,5 +1,5 @@
 import { Bot } from "grammy";
-import { createDb, migrate } from "@obuna/core";
+import { createDb, encryptLegacySecrets, migrate, parseCardKey } from "@obuna/core";
 import { providerFromEnv } from "@obuna/atmos";
 import { registerHandlers } from "./handlers.js";
 import { runJobs } from "./jobs.js";
@@ -9,6 +9,10 @@ for (const k of ["DATABASE_URL", "BOT_TOKEN"]) if (!env[k]) throw new Error(`${k
 
 const sql = createDb(env.DATABASE_URL!);
 await migrate(sql);
+// Same rule as the API: an all-zero key is for local development only.
+if (env.NODE_ENV === "production" && !env.CARD_ENC_KEY) throw new Error("CARD_ENC_KEY is not set (openssl rand -base64 32)");
+const cardKey = env.CARD_ENC_KEY ? parseCardKey(env.CARD_ENC_KEY) : Buffer.alloc(32);
+await encryptLegacySecrets(sql, cardKey);
 
 const webAppUrl = env.WEBAPP_URL ?? "http://localhost:5173";
 const bot = new Bot(env.BOT_TOKEN!);
@@ -28,8 +32,8 @@ const tick = async () => {
   if (running) return;
   running = true;
   try {
-    const s = await runJobs({ sql, api: bot.api, provider, ledger, webAppUrl, log: console.warn });
-    if (s.renewed || s.renewFailed || s.reminded || s.expired) console.log("jobs", s);
+    const s = await runJobs({ sql, api: bot.api, provider, ledger, cardKey, webAppUrl, log: console.warn });
+    if (s.reconciled || s.renewed || s.renewFailed || s.reminded || s.expired) console.log("jobs", s);
   } catch (e) {
     console.error("jobs failed", e);
   } finally {

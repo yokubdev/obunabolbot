@@ -5,7 +5,7 @@ import { NestFactory } from "@nestjs/core";
 import type { NestExpressApplication } from "@nestjs/platform-express";
 import type { NextFunction, Request, Response } from "express";
 import helmet from "helmet";
-import { createDb, migrate } from "@obuna/core";
+import { createDb, encryptLegacySecrets, migrate } from "@obuna/core";
 import { rateLimit } from "./common/rate-limit.js";
 import { AppModule } from "./app.module.js";
 import { loadConfig } from "./config.js";
@@ -16,6 +16,9 @@ const cfg = loadConfig();
 const sql = createDb(cfg.databaseUrl, { max: 1 });
 const applied = await migrate(sql);
 if (applied.length) console.log(`Migrations applied: ${applied.join(", ")}`);
+// Card tokens and old payout card numbers stored in the clear by earlier versions get encrypted once.
+const enc = await encryptLegacySecrets(sql, cfg.cardKey);
+if (enc.tokens || enc.cards) console.log(`Encrypted legacy secrets: ${enc.tokens} card tokens, ${enc.cards} payout cards`);
 await sql.end();
 
 const app = await NestFactory.create<NestExpressApplication>(AppModule.forConfig(cfg));
