@@ -1,5 +1,5 @@
-/** Amounts come from the API in tiyin. */
-export const som = (tiyin: number) => `${Math.floor(tiyin / 100).toLocaleString("ru-RU").replace(/ /g, " ")} so'm`;
+/** Amounts come from the API in tiyin, and never break across lines ("125 000 so'm" uses non-breaking spaces). */
+export const som = (tiyin: number) => `${num(Math.floor(tiyin / 100))}\u00a0so'm`;
 export const somShort = (tiyin: number) => {
   const s = tiyin / 100;
   if (s >= 1_000_000) return `${(s / 1_000_000).toFixed(s >= 10_000_000 ? 0 : 1).replace(".", ",")} mln`;
@@ -16,3 +16,5 @@ export const initials = (name: string) =>
   name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("") || "?";
 export const durationLabel = (days: number) =>
   days % 365 === 0 ? `${days / 365 * 12} oy` : days % 30 === 0 ? `${days / 30} oy` : `${days} kun`;
+/** 1284 → "1 284": the same grouping as amounts. */
+export const num = (n: number) => n.toLocaleString("ru-RU").replace(/\s/g, "\u00a0");

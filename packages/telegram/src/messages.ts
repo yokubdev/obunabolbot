@@ -30,10 +30,11 @@ export async function grantAccess(
   await api.sendMessage(
     a.tgUserId,
     (a.amount === null
-      ? `🎁 Bepul sinov boshlandi.\n\n«${a.channelTitle}» ${fmtDate(a.expiresAt)} gacha ochiq.\n`
-      : `✅ To'lov qabul qilindi: ${formatSom(a.amount)}\n\n«${a.channelTitle}» obunasi ${fmtDate(a.expiresAt)} gacha faol.\n`) +
-      `Havolani bosing va «Qo'shilish so'rovi»ni yuboring: bot uni darhol tasdiqlaydi. Havola faqat siz uchun ishlaydi.`,
-    { reply_markup: new InlineKeyboard().url("Kanalga kirish", link.invite_link) },
+      ? `🎁 Bepul sinov boshlandi!\n\n📢 «${a.channelTitle}»\n📅 ${fmtDate(a.expiresAt)} gacha ochiq\n\n`
+      : `✅ Obuna faollashdi!\n\n📢 «${a.channelTitle}»\n💳 To'landi: ${formatSom(a.amount)}\n📅 ${fmtDate(a.expiresAt)} gacha faol\n\n`) +
+      `👇 Tugmani bosing va «Qo'shilish so'rovi»ni yuboring, bot uni darhol tasdiqlaydi. ` +
+      `Havola faqat siz uchun va 24 soat amal qiladi.`,
+    { reply_markup: new InlineKeyboard().url("🔓 Kirish", link.invite_link) },
   );
   if (a.welcomeText?.trim()) await api.sendMessage(a.tgUserId, a.welcomeText.trim()).catch(() => {});
 }
@@ -41,7 +42,7 @@ export async function grantAccess(
 export async function notifyRenewed(api: Api, a: { tgUserId: number; channelTitle: string; expiresAt: Date; amount: number }) {
   await api.sendMessage(
     a.tgUserId,
-    `🔁 «${a.channelTitle}» obunasi uzaytirildi: ${formatSom(a.amount)}. Yangi muddat: ${fmtDate(a.expiresAt)}.`,
+    `🔁 Obuna uzaytirildi\n\n📢 «${a.channelTitle}»\n💳 Yechildi: ${formatSom(a.amount)}\n📅 Yangi muddat: ${fmtDate(a.expiresAt)} gacha`,
   );
 }
 
@@ -51,8 +52,9 @@ export async function notifyOwnerSale(
 ) {
   await api.sendMessage(
     a.ownerTgId,
-    `💰 Yangi to'lov: ${a.subscriberName} · ${a.planTitle} · ${formatSom(a.amount)}\n` +
-      `Komissiya ushlanib, kassangizga ${formatSom(a.credited)} qo'shildi.`,
+    `💰 Yangi to'lov: ${formatSom(a.amount)}\n\n` +
+      `👤 ${a.subscriberName}\n🏷 Tarif: ${a.planTitle}\n` +
+      `💼 Kassangizga: +${formatSom(a.credited)} (komissiya ushlangan)`,
   );
 }
 
@@ -61,9 +63,13 @@ export async function sendReminder(
   a: { tgUserId: number; channelTitle: string; expiresAt: Date; autoRenew: boolean; price: number; renewUrl: string },
 ) {
   const text = a.autoRenew
-    ? `🔔 «${a.channelTitle}» obunasi ${fmtDate(a.expiresAt)} da tugaydi. Shu kuni kartangizdan ${formatSom(a.price)} avtomatik yechiladi.`
-    : `🔔 «${a.channelTitle}» obunasi ${fmtDate(a.expiresAt)} da tugaydi. Kanalda qolish uchun obunani uzaytiring.`;
-  await api.sendMessage(a.tgUserId, text, { reply_markup: webAppButton("Uzaytirish", a.renewUrl) });
+    ? `🔔 «${a.channelTitle}» obunasi ${fmtDate(a.expiresAt)} da tugaydi.\n\n` +
+      `Shu kuni kartangizdan ${formatSom(a.price)} avtomatik yechiladi, hech narsa qilish shart emas. ` +
+      `To'xtatmoqchi bo'lsangiz: /obunam`
+    : `🔔 «${a.channelTitle}» obunasi ${fmtDate(a.expiresAt)} da tugaydi.\n\n` +
+      `Avto-uzaytirish o'chiq. Kanalda qolish uchun obunani oldindan uzaytiring.`;
+  // With auto-renew on there is nothing to do, so no button; /obunam turns it off.
+  await api.sendMessage(a.tgUserId, text, a.autoRenew ? {} : { reply_markup: webAppButton("🔁 Uzaytirish", a.renewUrl) });
 }
 
 /** Removes the member and immediately unbans, so they can rejoin after paying again. */
@@ -76,8 +82,8 @@ export async function revokeAccess(
   await api
     .sendMessage(
       a.tgUserId,
-      `«${a.channelTitle}» obunasi tugadi va kanalga kirish yopildi. Qayta obuna bo'lsangiz, darhol yangi havola beramiz.`,
-      { reply_markup: webAppButton("Qayta obuna bo'lish", a.renewUrl) },
+      `⌛️ «${a.channelTitle}» obunasi tugadi va kirish yopildi.\n\nQayta obuna bo'lsangiz, darhol yangi havola yuboramiz.`,
+      { reply_markup: webAppButton("🔁 Qayta obuna bo'lish", a.renewUrl) },
     )
     .catch(() => {});
 }

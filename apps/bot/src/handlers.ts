@@ -77,11 +77,12 @@ export function registerHandlers(bot: Bot, d: BotDeps) {
       try {
         const ch = await getChannelBySlug(d.sql, slug);
         const path = promo ? `/c/${ch.slug}?promo=${encodeURIComponent(promo)}` : `/c/${ch.slug}`;
+        const kind = ch.chat_type === "supergroup" ? "guruhi" : "kanali";
         await ctx.reply(
-          promo
-            ? `«${ch.title}» yopiq kanaliga obuna bo'lish uchun tarifni tanlang. Promo-kod: ${promo}`
-            : `«${ch.title}» yopiq kanaliga obuna bo'lish uchun tarifni tanlang.`,
-          { reply_markup: webAppButton("Tariflarni ko'rish", app(path)) },
+          `🔒 «${ch.title}» yopiq ${kind}\n\n` +
+            `Obuna bo'lish uchun tarifni tanlang va karta bilan to'lang. Kirish havolasi shu chatga darhol keladi.` +
+            (promo ? `\n\n🏷 Promo-kod: ${promo} (birinchi to'lovga chegirma)` : ""),
+          { reply_markup: webAppButton("💳 Tariflarni ko'rish", app(path)) },
         );
         return;
       } catch (e) {
@@ -89,27 +90,39 @@ export function registerHandlers(bot: Bot, d: BotDeps) {
       }
     }
     await ctx.reply(
-      "Assalomu alaykum! Bu bot orqali yopiq Telegram kanallarga pullik obuna bo'lasiz yoki o'z kanalingizga obuna sotasiz.",
+      `Assalomu alaykum, ${ctx.from?.first_name ?? "do'st"}! 👋\n\n` +
+        "Bu bot yopiq Telegram kanal va guruhlarga pullik obunani boshqaradi.\n\n" +
+        "👤 Obunachi bo'lsangiz: obunalaringiz, muddatlar va avto-uzaytirish «Mening obunalarim»da.\n\n" +
+        "📢 Kanal egasi bo'lsangiz: kanalingizni ulang, tarif qo'ying. Bot to'lovni qabul qiladi, " +
+        "obunachini kiritadi va muddati tugaganda chiqaradi. Pul shaxsiy kassangizga tushadi.",
       {
         reply_markup: new InlineKeyboard()
-          .webApp("Mening obunalarim", app("/my"))
+          .webApp("💳 Mening obunalarim", app("/my"))
           .row()
-          .url("Kanalimni ulash", `https://t.me/${d.botUsername}?startchannel&admin=${ADMIN_RIGHTS}`)
-          .url("Guruhimni ulash", `https://t.me/${d.botUsername}?startgroup&admin=${GROUP_ADMIN_RIGHTS}`)
+          .url("➕ Kanalni ulash", `https://t.me/${d.botUsername}?startchannel&admin=${ADMIN_RIGHTS}`)
+          .url("➕ Guruhni ulash", `https://t.me/${d.botUsername}?startgroup&admin=${GROUP_ADMIN_RIGHTS}`)
           .row()
-          .webApp("Kanal egasi paneli", app("/owner")),
+          .webApp("📊 Kanal egasi paneli", app("/owner")),
       },
     );
   });
 
-  bot.command("obunam", (ctx) => ctx.reply("Obunalaringiz:", { reply_markup: webAppButton("Ochish", app("/my")) }));
-  bot.command("panel", (ctx) => ctx.reply("Kanal egasi paneli:", { reply_markup: webAppButton("Ochish", app("/owner")) }));
+  bot.command("obunam", (ctx) =>
+    ctx.reply("💳 Obunalaringiz, tugash sanalari va avto-uzaytirish:", { reply_markup: webAppButton("Obunalarimni ochish", app("/my")) }));
+  bot.command("panel", (ctx) =>
+    ctx.reply("📊 Tushum, obunachilar, tariflar va kassa:", { reply_markup: webAppButton("Panelni ochish", app("/owner")) }));
   bot.command("yordam", (ctx) =>
     ctx.reply(
-      "Kanal egalari uchun: botni kanalingizga admin qiling («Foydalanuvchilarni taklif qilish» huquqi bilan). " +
-        "Guruh uchun «Havola orqali taklif qilish» va «Bloklash» huquqlari kerak. " +
-        "Savol yoki shikoyat bo'lsa, shu yerga oddiy xabar yozing, qo'llab-quvvatlashga boradi. " +
-        "Kassa avtomatik ochiladi, tariflarni paneldan sozlaysiz.\n\nObunachilar uchun: /obunam",
+      "ℹ️ Yordam\n\n" +
+        "👤 Obunachilar uchun\n" +
+        "• Obunalar va avto-uzaytirish: /obunam\n" +
+        "• To'lovdan keyin kirish havolasi shu chatga keladi. Uni bosib, qo'shilish so'rovini yuboring.\n\n" +
+        "📢 Kanal egalari uchun\n" +
+        "• Kanal: botni admin qiling, «Foydalanuvchilarni taklif qilish» huquqi yetarli.\n" +
+        "• Guruh: «Havola orqali taklif qilish» va «Foydalanuvchilarni bloklash» huquqlari kerak.\n" +
+        "• Kassa avtomatik ochiladi, tariflar va promo-kodlar: /panel\n\n" +
+        "💬 Savol yoki shikoyat bo'lsa, shu yerga oddiy xabar yozing: qo'llab-quvvatlashga boradi, javob shu chatga keladi.",
+      { reply_markup: new InlineKeyboard().webApp("📜 Platforma qoidalari", app("/rules")) },
     ),
   );
 
@@ -124,7 +137,8 @@ export function registerHandlers(bot: Bot, d: BotDeps) {
       if (m.status === "administrator")
         await ctx.api
           .sendMessage(ctx.myChatMember.from.id,
-            `«${chat.title}» oddiy guruh. Uni ulash uchun guruh sozlamalarida «Yangi a'zolar uchun chat tarixi»ni «Ko'rinadi» qiling (guruh supergroupga aylanadi), keyin botni qayta admin qiling.`)
+            `⚠️ «${chat.title}» oddiy guruh, uni hozircha ulab bo'lmaydi.\n\n` +
+              `Guruh sozlamalarida «Yangi a'zolar uchun chat tarixi»ni «Ko'rinadi» qiling (guruh supergroupga aylanadi), keyin botni qayta admin qiling.`)
           .catch(() => {});
       return;
     }
@@ -140,13 +154,15 @@ export function registerHandlers(bot: Bot, d: BotDeps) {
     const promoter = await ctx.api.getChatMember(chat.id, from.id).catch(() => null);
     if (promoter?.status !== "creator") {
       await ctx.api
-        .sendMessage(from.id, `«${chat.title}» ${kind}ini faqat ${kind} egasi (yaratuvchisi) ulay oladi. Botni egasi admin qilsin.`)
+        .sendMessage(from.id, `⚠️ «${chat.title}» ${kind}ini faqat ${kind} egasi (yaratuvchisi) ulay oladi. Botni egasi admin qilsin.`)
         .catch(() => {});
       return;
     }
     const missing = isGroup ? missingGroupRights(m) : missingChannelRights(m);
     if (missing.length) {
-      await ctx.api.sendMessage(from.id, `«${chat.title}» ${kind}ida botga ${missing.join(" va ")} huquqini bering.`).catch(() => {});
+      await ctx.api
+        .sendMessage(from.id, `⚠️ «${chat.title}» ulanmadi: botga ${missing.join(" va ")} huquqi kerak.\n\n${kind[0]!.toUpperCase()}${kind.slice(1)} sozlamalari → Administratorlar → bot → huquqni yoqing va saqlang.`)
+        .catch(() => {});
       return;
     }
     const owner = await upsertOwner(d.sql, from);
@@ -158,14 +174,15 @@ export function registerHandlers(bot: Bot, d: BotDeps) {
         await createDefaultPlans(d.sql, owner.id, channel.id, d.defaultMonthlyPrice);
       await ctx.api.sendMessage(
         from.id,
-        `✅ «${channel.title}» ulandi va shaxsiy kassangiz ochildi.\n\n` +
-          `Boshlang'ich tariflar qo'shildi (1, 3 va 12 oy), narxlarni paneldan o'zgartiring.\n` +
-          `Obunachilar uchun havola: https://t.me/${d.botUsername}?startapp=${channel.slug}`,
-        { reply_markup: webAppButton("Panelni ochish", app("/owner")) },
+        `✅ «${channel.title}» ulandi, shaxsiy kassangiz ochildi!\n\n` +
+          `🏷 Boshlang'ich tariflar qo'shildi (1, 3 va 12 oy). Narxlarni paneldan o'zgartiring.\n\n` +
+          `🔗 Obunachilar uchun havola:\nhttps://t.me/${d.botUsername}?startapp=${channel.slug}\n\n` +
+          `Havolani ${kind}ingiz tavsifiga, postlarga va ijtimoiy tarmoqlarga qo'ying.`,
+        { reply_markup: webAppButton("📊 Panelni ochish", app("/owner")) },
       );
       if (!channel.rules_accepted_at)
-        await ctx.api.sendMessage(from.id, `Obuna sotishni boshlash uchun platforma qoidalariga rozilik bering.\n\n${RULES_SUMMARY}`, {
-          reply_markup: new InlineKeyboard().text("✅ Qoidalarga roziman", `rules:${channel.id}`).row().webApp("To'liq qoidalar", app("/rules")),
+        await ctx.api.sendMessage(from.id, `📜 Oxirgi qadam: obuna sotishni boshlash uchun platforma qoidalariga rozilik bering.\n\n${RULES_SUMMARY}`, {
+          reply_markup: new InlineKeyboard().text("✅ Qoidalarga roziman", `rules:${channel.id}`).row().webApp("📜 To'liq qoidalar", app("/rules")),
         });
       const words = await screenChannel(d.sql, channel.id);
       if (words) await tellAdmins(`🔎 Yangi «${channel.title}» tekshiruvga tushdi (${words.join(", ")}). Platforma panelida ko'rib chiqing.`);
@@ -182,7 +199,9 @@ export function registerHandlers(bot: Bot, d: BotDeps) {
     try {
       const ch = await acceptRules(d.sql, owner.id, Number(ctx.match[1]));
       await ctx.answerCallbackQuery({ text: "Rahmat! Obuna sotish yoqildi." });
-      await ctx.editMessageText(`✅ «${ch.title}» uchun platforma qoidalariga rozilik berdingiz. Obuna sotish yoqildi.`).catch(() => {});
+      await ctx.editMessageText(`✅ «${ch.title}» uchun platforma qoidalariga rozilik berdingiz. Obuna sotish yoqildi!`, {
+        reply_markup: new InlineKeyboard().webApp("📊 Panelni ochish", app("/owner")),
+      }).catch(() => {});
     } catch {
       await ctx.answerCallbackQuery({ text: "Kanal topilmadi" });
     }
@@ -196,8 +215,8 @@ export function registerHandlers(bot: Bot, d: BotDeps) {
     if (admins.includes(ctx.from.id) && reply?.from?.id === ctx.me.id) {
       const to = supportReplyTarget(reply.text);
       if (to) {
-        await ctx.api.sendMessage(to, `💬 Qo'llab-quvvatlash: ${ctx.message.text}`);
-        await ctx.reply("Yuborildi.");
+        await ctx.api.sendMessage(to, `💬 Qo'llab-quvvatlash javobi:\n\n${ctx.message.text}`);
+        await ctx.reply("✅ Yuborildi.");
         return;
       }
     }
@@ -206,7 +225,7 @@ export function registerHandlers(bot: Bot, d: BotDeps) {
     const name = [ctx.from.first_name, ctx.from.last_name].filter(Boolean).join(" ").replace(/\s+/g, " ");
     const handle = ctx.from.username ? ` @${ctx.from.username}` : "";
     await tellAdmins(`💬 ${name}${handle} (id ${ctx.from.id}):\n${ctx.message.text.slice(0, 3500)}\n\nJavob uchun shu xabarga reply qiling.`);
-    await ctx.reply("Xabaringiz qo'llab-quvvatlashga yuborildi. Javob shu yerga keladi.");
+    await ctx.reply("✅ Xabaringiz qo'llab-quvvatlashga yuborildi. Javob shu chatga keladi.");
   });
 
   // Channels using "request to join" links: approve only paying members.
