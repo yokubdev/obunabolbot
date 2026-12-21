@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { Link, useOutletContext } from "react-router-dom";
 import { MONTHS, som, somShort } from "../../lib/format";
-import { Badge, BarChart, Button, Card, Field, Icon, SectionTitle, Sheet, Stat, Avatar } from "../../components/ui";
-import { api } from "../../lib/api";
+import { Badge, BarChart, Button, Card, Field, Icon, Notice, SectionTitle, Sheet, Stat, Avatar } from "../../components/ui";
+import { api, channelPhoto } from "../../lib/api";
+import { haptic } from "../../lib/telegram";
 import type { OwnerChannel } from "../../lib/types";
 import type { OwnerCtx } from "./OwnerLayout";
 
@@ -10,6 +11,28 @@ export default function Overview() {
   const { overview: o, reload } = useOutletContext<OwnerCtx>();
   const [copied, setCopied] = useState<number | null>(null);
   const [editing, setEditing] = useState<OwnerChannel | null>(null);
+  const [accepting, setAccepting] = useState<number | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const acceptRules = async (id: number) => {
+    setAccepting(id);
+    setErr(null);
+    try {
+      await api(`/api/owner/channels/${id}/accept-rules`, { body: {} });
+      haptic("success");
+      await reload();
+    } catch (e) {
+      haptic("error");
+      setErr((e as Error).message);
+    } finally {
+      setAccepting(null);
+    }
+  };
+  const copy = (id: number, text: string) => {
+    void navigator.clipboard?.writeText(text);
+    haptic("success");
+    setCopied(id);
+    setTimeout(() => setCopied((c) => (c === id ? null : c)), 2000);
+  };
   const s = o.stats;
   const growth = s.revenuePrevMonth ? Math.round(((s.revenueThisMonth - s.revenuePrevMonth) / s.revenuePrevMonth) * 100) : null;
   const churn = s.activeSubscribers + s.churnedThisMonth ? (s.churnedThisMonth / (s.activeSubscribers + s.churnedThisMonth)) * 100 : 0;
@@ -23,22 +46,23 @@ export default function Overview() {
         </div>
       </header>
 
+      {err && <Notice>{err}</Notice>}
       {o.channels.filter((c) => !c.rules_accepted_at).map((c) => (
         <Card key={`rules-${c.id}`} className="flex flex-col gap-3 border border-warn/40 p-5">
-          <span className="font-semibold">«{c.title}» uchun obuna sotish hali yoqilmagan</span>
+          <span className="flex items-start gap-2.5 font-semibold"><Icon name="shield" size={20} className="mt-px shrink-0 text-warn" />«{c.title}» uchun obuna sotish hali yoqilmagan</span>
           <span className="text-sm leading-relaxed text-muted">
             Platforma qoidalariga rozilik bering: 18+, zo'ravonlik va urush targ'iboti, firibgarlik, giyohvand moddalar, qimor
             va o'zganing kontentini sotish taqiqlanadi.{" "}
             <Link to="/rules" className="text-accent underline">To'liq qoidalar</Link>
           </span>
-          <Button className="self-start" onClick={async () => { await api(`/api/owner/channels/${c.id}/accept-rules`, { body: {} }); void reload(); }}>
-            Qoidalarga roziman
+          <Button className="self-start" disabled={accepting !== null} onClick={() => acceptRules(c.id)}>
+            {accepting === c.id ? "Saqlanmoqda…" : "Qoidalarga roziman"}
           </Button>
         </Card>
       ))}
       {o.channels.filter((c) => c.moderation !== "active").map((c) => (
         <Card key={`mod-${c.id}`} className="flex flex-col gap-1 bg-warn-soft p-5">
-          <span className="font-semibold text-warn">
+          <span className="flex items-center gap-2 font-semibold text-warn"><Icon name="alert" size={18} />
             «{c.title}» {c.moderation === "blocked" ? "bloklangan" : "tekshiruvda"}
           </span>
           <span className="text-sm leading-relaxed text-ink/80">
@@ -50,13 +74,16 @@ export default function Overview() {
       ))}
 
       <Card className="relative overflow-hidden bg-accent-soft p-5 md:p-6">
-        <div className="flex flex-wrap items-end justify-between gap-4">
+        <div aria-hidden="true" className="absolute -right-12 -top-12 size-44 rounded-full bg-accent/15 blur-2xl" />
+        <div className="relative flex flex-wrap items-end justify-between gap-4">
           <div className="flex flex-col gap-1">
-            <span className="text-sm text-accent">Mening kassam · yechish mumkin</span>
-            <span className="text-3xl font-bold tracking-tight md:text-4xl">{som(o.wallet.available)}</span>
+            <span className="flex items-center gap-1.5 text-sm text-accent"><Icon name="wallet" size={16} />Mening kassam · yechish mumkin</span>
+            <span className="tabular text-3xl font-bold tracking-tight md:text-4xl">{som(o.wallet.available)}</span>
             {o.wallet.pending > 0 && <span className="text-sm text-ink/75">Yana {som(o.wallet.pending)} 24 soatda ochiladi</span>}
           </div>
-          <Link to="/owner/kassa" className="inline-flex h-11 items-center rounded-xl bg-accent px-5 text-sm font-bold text-accent-ink">Pulni yechish</Link>
+          <Link to="/owner/kassa" className="inline-flex h-11 items-center gap-2 rounded-xl bg-accent px-5 text-sm font-bold text-accent-ink transition hover:brightness-110">
+            <Icon name="arrowUp" size={18} />Pulni yechish
+          </Link>
         </div>
       </Card>
 
@@ -80,20 +107,25 @@ export default function Overview() {
         <SectionTitle>Kanallarim</SectionTitle>
         <Card className="divide-y divide-line">
           {o.channels.map((c) => (
-            <div key={c.id} className="flex flex-wrap items-center gap-3 p-4">
-              <Avatar name={c.title} seed={c.id} size={40} src={`/api/channels/${c.slug}/photo`} />
-              <div className="flex min-w-0 flex-1 flex-col">
-                <span className="flex items-center gap-2 truncate font-semibold">
-                  {c.title}
-                  {c.moderation === "pending" && <Badge tone="warn">Tekshiruvda</Badge>}
-                  {c.moderation === "blocked" && <Badge tone="warn">Bloklangan</Badge>}
-                </span>
-                <span className="truncate text-xs text-muted">{c.link}</span>
+            // Phones: name on top, buttons below, so a long title is never squeezed to a few letters.
+            <div key={c.id} className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
+              <div className="flex min-w-0 flex-1 items-center gap-3">
+                <Avatar name={c.title} seed={c.id} size={40} src={channelPhoto(c.slug)} />
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <span className="flex min-w-0 items-center gap-2 font-semibold">
+                    <span className="truncate">{c.title}</span>
+                    {c.moderation === "pending" && <Badge tone="warn">Tekshiruvda</Badge>}
+                    {c.moderation === "blocked" && <Badge tone="warn">Bloklangan</Badge>}
+                  </span>
+                  <span className="truncate text-xs text-muted">{c.link.replace(/^https:\/\//, "")}</span>
+                </div>
               </div>
-              <Button variant="soft" onClick={() => { void navigator.clipboard?.writeText(c.link); setCopied(c.id); }}>
-                <Icon name={copied === c.id ? "check" : "copy"} size={16} />{copied === c.id ? "Nusxalandi" : "Havola"}
-              </Button>
-              <Button variant="outline" onClick={() => setEditing(c)}>Sozlash</Button>
+              <div className="flex gap-2">
+                <Button variant="soft" className="flex-1 sm:flex-none" onClick={() => copy(c.id, c.link)}>
+                  <Icon name={copied === c.id ? "check" : "copy"} size={16} />{copied === c.id ? "Nusxalandi" : "Havolani nusxalash"}
+                </Button>
+                <Button variant="outline" className="flex-1 sm:flex-none" onClick={() => setEditing(c)}><Icon name="settings" size={16} />Sozlash</Button>
+              </div>
             </div>
           ))}
         </Card>
@@ -166,7 +198,7 @@ function ChannelSheet({ channel, onClose, onSaved }: { channel: OwnerChannel | n
         hint="Har bir yangi obunachi bir marta, kartasiz sinab ko'radi" />
       <Field label="Havola nomi" value={slug} maxLength={32} onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))}
         hint={`t.me/…?startapp=${slug}`} />
-      {err && <p role="alert" className="text-sm text-warn">{err}</p>}
+      {err && <Notice>{err}</Notice>}
       <Button size="lg" onClick={save} disabled={busy}>{busy ? "Saqlanmoqda…" : "Saqlash"}</Button>
     </Sheet>
   );

@@ -1,4 +1,6 @@
-import { Card } from "../components/ui";
+import { useNavigate } from "react-router-dom";
+import { Card, Icon } from "../components/ui";
+import { canGoBack, useTelegramBack } from "../lib/telegram";
 
 /** Platform rules every channel owner accepts before selling. */
 export const BANNED: [string, string][] = [
@@ -11,17 +13,25 @@ export const BANNED: [string, string][] = [
 ];
 
 export default function Rules() {
+  const navigate = useNavigate();
+  useTelegramBack(canGoBack() ? () => navigate(-1) : null);
   return (
     <main className="mx-auto flex max-w-md flex-col gap-5 px-4 py-6">
-      <h1 className="text-2xl font-bold tracking-tight">Platforma qoidalari</h1>
+      <div className="flex flex-col items-start gap-3">
+        <span className="flex size-12 items-center justify-center rounded-2xl bg-accent-soft text-accent"><Icon name="shield" size={24} /></span>
+        <h1 className="text-2xl font-bold tracking-tight">Platforma qoidalari</h1>
+      </div>
       <p className="text-sm leading-relaxed text-muted">
         Obuna orqali faqat qonuniy kontentga obuna sotiladi. Kanal egasi kanalni ulaganda shu qoidalarga rozilik beradi.
       </p>
       <Card className="flex flex-col divide-y divide-line">
         {BANNED.map(([t, d]) => (
-          <div key={t} className="flex flex-col gap-1 p-4">
-            <span className="font-semibold">{t}</span>
-            <span className="text-sm leading-relaxed text-muted">{d}</span>
+          <div key={t} className="flex gap-3 p-4">
+            <span aria-hidden="true" className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full bg-warn-soft text-warn"><Icon name="x" size={12} /></span>
+            <div className="flex flex-col gap-1">
+              <span className="font-semibold">{t}</span>
+              <span className="text-sm leading-relaxed text-muted">{d}</span>
+            </div>
           </div>
         ))}
       </Card>

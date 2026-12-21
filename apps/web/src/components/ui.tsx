@@ -10,7 +10,7 @@ export function Button({
     <button
       {...p}
       className={cx(
-        "inline-flex items-center justify-center gap-2 rounded-xl font-semibold transition active:scale-[0.98]",
+        "inline-flex select-none items-center justify-center gap-2 whitespace-nowrap rounded-xl font-semibold transition active:scale-[0.98] disabled:active:scale-100",
         size === "lg" ? "h-13 px-5 text-base" : "h-11 px-4 text-sm",
         variant === "primary" && "bg-accent text-accent-ink hover:brightness-110",
         variant === "soft" && "bg-raised text-ink hover:brightness-110",
@@ -62,12 +62,12 @@ export function Avatar({ name, size = 44, seed = 0, src }: { name: string; size?
   );
 }
 
-export function Field({ label, hint, ...p }: InputHTMLAttributes<HTMLInputElement> & { label: string; hint?: string }) {
+export function Field({ label, hint, className, ...p }: InputHTMLAttributes<HTMLInputElement> & { label: string; hint?: ReactNode }) {
   return (
-    <label className="flex flex-col gap-1 rounded-xl bg-surface px-4 py-3 text-xs text-muted focus-within:ring-2 focus-within:ring-accent">
+    <label className="flex flex-col gap-1 rounded-xl bg-surface px-4 py-3 text-xs font-medium text-muted focus-within:ring-2 focus-within:ring-accent">
       {label}
-      <input {...p} className="bg-transparent text-[17px] text-ink outline-none placeholder:text-muted/60" />
-      {hint && <span className="text-[11px]">{hint}</span>}
+      <input {...p} className={cx("bg-transparent text-[17px] font-normal text-ink outline-none placeholder:text-muted/60", className)} />
+      {hint && <span className="text-[11px] font-normal leading-snug">{hint}</span>}
     </label>
   );
 }
@@ -118,12 +118,40 @@ export const Spinner = () => (
   </div>
 );
 
-export function ErrorBox({ error, onRetry }: { error: Error; onRetry?: () => void }) {
+/** A friendly placeholder for "nothing here yet" and "not found" screens. */
+export function EmptyState({ icon = "inbox", title, text, children, className }: {
+  icon?: string; title: string; text?: ReactNode; children?: ReactNode; className?: string;
+}) {
   return (
-    <Card className="flex flex-col items-center gap-3 p-6 text-center">
-      <p className="text-sm text-muted">{error.message}</p>
-      {onRetry && <Button variant="soft" onClick={onRetry}>Qayta urinish</Button>}
+    <Card className={cx("flex flex-col items-center gap-2 px-6 py-8 text-center", className)}>
+      <span className="mb-1 flex size-12 items-center justify-center rounded-2xl bg-raised text-muted"><Icon name={icon} size={22} /></span>
+      <p className="font-semibold">{title}</p>
+      {text && <p className="max-w-xs text-sm leading-relaxed text-muted">{text}</p>}
+      {children && <div className="mt-2 flex flex-wrap justify-center gap-2">{children}</div>}
     </Card>
+  );
+}
+
+export function ErrorBox({ error, onRetry }: { error: Error; onRetry?: () => void }) {
+  // Retrying cannot bring back something that does not exist.
+  const notFound = (error as { status?: number }).status === 404;
+  return (
+    <EmptyState icon={notFound ? "search" : "alert"} title={notFound ? "Topilmadi" : "Nimadir xato ketdi"}
+      text={notFound ? "Havola eskirgan yoki noto'g'ri bo'lishi mumkin." : error.message}>
+      {onRetry && !notFound && <Button variant="soft" onClick={onRetry}><Icon name="refresh" size={16} />Qayta urinish</Button>}
+    </EmptyState>
+  );
+}
+
+/** One-line notice: warnings, errors and success notes inside forms and pages. */
+export function Notice({ tone = "warn", children, className }: { tone?: "warn" | "ok"; children: ReactNode; className?: string }) {
+  return (
+    <p role={tone === "warn" ? "alert" : "status"}
+      className={cx("flex items-start gap-2.5 rounded-xl px-4 py-3 text-sm leading-snug",
+        tone === "warn" ? "bg-warn-soft text-warn" : "bg-accent-soft text-accent", className)}>
+      <Icon name={tone === "warn" ? "alert" : "check"} size={18} className="mt-px shrink-0" />
+      <span>{children}</span>
+    </p>
   );
 }
 
@@ -133,19 +161,22 @@ export function Sheet({ open, onClose, title, children }: { open: boolean; onClo
     if (!open) return;
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    return () => { document.body.style.overflow = prev; };
-  }, [open]);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => { document.body.style.overflow = prev; window.removeEventListener("keydown", onKey); };
+  }, [open, onClose]);
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center" onClick={onClose}>
+    <div className="anim-fade fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-[2px] sm:items-center" onClick={onClose}>
       <div
         role="dialog"
         aria-modal="true"
         aria-label={title}
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[92dvh] w-full max-w-md flex-col rounded-t-3xl bg-bg sm:rounded-3xl"
+        className="anim-sheet flex max-h-[92dvh] w-full max-w-md flex-col rounded-t-3xl border-t border-line bg-bg shadow-2xl sm:rounded-3xl sm:border"
       >
-        <div className="flex shrink-0 items-center justify-between px-5 pb-2 pt-4">
+        <div aria-hidden="true" className="mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-line sm:hidden" />
+        <div className="flex shrink-0 items-center justify-between px-5 pb-2 pt-2 sm:pt-4">
           <h3 className="text-lg font-bold">{title}</h3>
           <button aria-label="Yopish" onClick={onClose} className="flex size-11 items-center justify-center rounded-full hover:bg-raised">
             <Icon name="x" />
@@ -177,6 +208,14 @@ const PATHS: Record<string, string> = {
   shield: "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z",
   arrowUp: "M12 19V5M5 12l7-7 7 7",
   arrowDown: "M12 5v14M5 12l7 7 7-7",
+  arrowLeft: "M19 12H5M12 19l-7-7 7-7",
+  search: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-4.3-4.3",
+  alert: "M12 9v4M12 17h.01M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z",
+  inbox: "M22 12h-6l-2 3h-4l-2-3H2M5.5 5h13L22 12v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6z",
+  send: "M22 2L11 13M22 2l-7 20-4-9-9-4z",
+  settings: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
+  link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7",
+  gift: "M20 12v10H4V12M2 7h20v5H2zM12 22V7M12 7H7.5a2.5 2.5 0 0 1 0-5C11 2 12 7 12 7zM12 7h4.5a2.5 2.5 0 0 0 0-5C13 2 12 7 12 7z",
 };
 export function Icon({ name, size = 20, className }: { name: keyof typeof PATHS | string; size?: number; className?: string }) {
   return (

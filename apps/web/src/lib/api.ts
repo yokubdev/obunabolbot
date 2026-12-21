@@ -3,6 +3,10 @@ import { tg } from "./telegram";
 // Empty in production: the API is served from the same domain under /api.
 const BASE = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
 
+/** Files the API serves itself (channel photos): they live on the API's host, not the web app's. */
+export const apiUrl = (path: string) => `${BASE}${path}`;
+export const channelPhoto = (slug: string) => apiUrl(`/api/channels/${encodeURIComponent(slug)}/photo`);
+
 /** Outside Telegram (local dev) the API accepts ?dev=<telegram id>, remembered in localStorage. */
 function devUser(): string | null {
   const fromUrl = new URLSearchParams(location.search).get("dev");
