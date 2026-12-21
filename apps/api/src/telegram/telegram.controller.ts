@@ -17,9 +17,9 @@ import { timingSafeEqual } from "node:crypto";
 import { Bot, webhookCallback } from "grammy";
 import type { Request, Response } from "express";
 import type { Sql } from "@obuna/core";
-import type { CardPaymentProvider } from "@obuna/atmos";
+import type { CardPaymentProvider, PayoutProvider } from "@obuna/atmos";
 import { registerHandlers, runJobs } from "@obuna/bot";
-import { CONFIG, PAYMENTS, SQL } from "../tokens.js";
+import { CONFIG, PAYMENTS, PAYOUTS, SQL } from "../tokens.js";
 import type { AppConfig } from "../config.js";
 
 /**
@@ -47,6 +47,7 @@ export class TelegramController implements OnModuleInit, OnApplicationBootstrap,
     @Inject(CONFIG) private readonly cfg: AppConfig,
     @Inject(SQL) private readonly sql: Sql,
     @Inject(PAYMENTS) private readonly provider: CardPaymentProvider,
+    @Inject(PAYOUTS) private readonly payouts: PayoutProvider | null,
   ) {}
 
   onModuleInit() {
@@ -115,7 +116,7 @@ export class TelegramController implements OnModuleInit, OnApplicationBootstrap,
     this.jobsRunning = true;
     try {
       const s = await this.runJobs();
-      if (s.reconciled || s.renewed || s.renewFailed || s.reminded || s.expired) this.log.log(`jobs ${JSON.stringify(s)}`);
+      if (Object.values(s).some(Boolean)) this.log.log(`jobs ${JSON.stringify(s)}`);
     } catch (e) {
       this.log.error(`jobs failed: ${(e as Error).message}`);
     } finally {
@@ -128,6 +129,7 @@ export class TelegramController implements OnModuleInit, OnApplicationBootstrap,
       sql: this.sql,
       api: this.bot.api,
       provider: this.provider,
+      payouts: this.payouts,
       ledger: { commissionBps: this.cfg.commissionBps, holdHours: this.cfg.holdHours, newChannelHoldHours: this.cfg.newChannelHoldHours },
       cardKey: this.cfg.cardKey,
       webAppUrl: this.cfg.webAppUrl,

@@ -60,20 +60,26 @@ export const MAX_WITHDRAWALS_PER_DAY = 5;
 /**
  * Takes money out of the cashbox immediately (a negative ledger entry) and queues a payout.
  * The owner row is locked so two parallel requests can never overdraw the balance.
+ * `card` null pays to the owner's saved payout card; `auto` marks a payout the scheduler created.
  */
 export async function requestWithdrawal(
   sql: Sql,
   ownerId: number,
   amount: number,
-  card: string,
+  card: string | null,
   cardKey: Buffer,
+  opts: { auto?: boolean } = {},
 ): Promise<Withdrawal> {
   if (!Number.isInteger(amount) || amount < MIN_WITHDRAWAL)
     throw new AppError("bad_amount", "Eng kam yechish summasi 10 000 so'm");
-  const cardNumber = normalizeCard(card);
+  const cardNumber = card === null ? null : normalizeCard(card);
   await assertPayoutsAllowed(sql, ownerId);
   return sql.begin(async (tx) => {
-    await tx`SELECT id FROM owners WHERE id = ${ownerId} FOR UPDATE`;
+    const [owner] = await tx<{ payout_card_enc: string | null; payout_card_last4: string | null }[]>`
+      SELECT payout_card_enc, payout_card_last4 FROM owners WHERE id = ${ownerId} FOR UPDATE`;
+    const enc = cardNumber ? encryptCard(cardNumber, cardKey) : owner?.payout_card_enc ?? null;
+    const last4 = cardNumber ? cardNumber.slice(-4) : owner?.payout_card_last4 ?? null;
+    if (!enc || !last4) throw new AppError("no_card", "Avval pul tushadigan kartani saqlang");
     const { available } = (await tx<{ available: number }[]>`
       SELECT COALESCE(SUM(amount), 0)::bigint AS available
       FROM ledger_entries WHERE owner_id = ${ownerId}
@@ -86,8 +92,8 @@ export async function requestWithdrawal(
     if (today >= MAX_WITHDRAWALS_PER_DAY)
       throw new AppError("too_many", "Bir kunda ko'pi bilan 5 ta yechish so'rovi", 429);
     const [w] = await tx<Withdrawal[]>`
-      INSERT INTO withdrawals (owner_id, amount, card_number, card_enc, status)
-      VALUES (${ownerId}, ${amount}, ${cardNumber.slice(-4)}, ${encryptCard(cardNumber, cardKey)}, 'pending') RETURNING *`;
+      INSERT INTO withdrawals (owner_id, amount, card_number, card_enc, status, is_auto)
+      VALUES (${ownerId}, ${amount}, ${last4}, ${enc}, 'pending', ${opts.auto ?? false}) RETURNING *`;
     await tx`
       INSERT INTO ledger_entries (owner_id, amount, type, withdrawal_id)
       VALUES (${ownerId}, ${-amount}, 'withdrawal', ${w!.id})`;
@@ -102,22 +108,26 @@ export const listWithdrawals = (sql: Sql, ownerId: number) =>
 export const listPendingWithdrawals = (sql: Sql) => sql<(Withdrawal & { owner_name: string; owner_tg_id: number })[]>`
   SELECT w.*, o.name AS owner_name, o.tg_id AS owner_tg_id
   FROM withdrawals w JOIN owners o ON o.id = w.owner_id
-  WHERE w.status = 'pending' ORDER BY w.id`;
+  WHERE w.status IN ('pending', 'processing') ORDER BY w.id`;
 
-/** Platform admin: the money was sent to the card (manually, or by a payout provider). */
-export async function markWithdrawalPaid(sql: Sql, id: number): Promise<Withdrawal> {
+/**
+ * The money reached the card: sent by hand by a platform admin, or confirmed by the payout provider.
+ * An admin may also settle a 'processing' payout after checking it in the provider's cabinet.
+ */
+export async function markWithdrawalPaid(sql: Sql, id: number, providerTxId: string | null = null): Promise<Withdrawal> {
   const [w] = await sql<Withdrawal[]>`
-    UPDATE withdrawals SET status = 'paid', processed_at = now() WHERE id = ${id} AND status = 'pending' RETURNING *`;
+    UPDATE withdrawals SET status = 'paid', processed_at = now(), provider_tx_id = COALESCE(${providerTxId}, provider_tx_id)
+    WHERE id = ${id} AND status IN ('pending', 'processing') RETURNING *`;
   if (!w) throw notFound("Kutilayotgan so'rov");
   return w;
 }
 
-/** Platform admin: payout failed or refused; the money goes back to the cashbox. */
+/** Payout failed (provider said so) or an admin refused it: the money goes back to the cashbox. */
 export async function rejectWithdrawal(sql: Sql, id: number, note: string): Promise<Withdrawal> {
   return sql.begin(async (tx) => {
     const [w] = await tx<Withdrawal[]>`
       UPDATE withdrawals SET status = 'rejected', processed_at = now(), note = ${note}
-      WHERE id = ${id} AND status = 'pending' RETURNING *`;
+      WHERE id = ${id} AND status IN ('pending', 'processing') RETURNING *`;
     if (!w) throw notFound("Kutilayotgan so'rov");
     await tx`
       INSERT INTO ledger_entries (owner_id, amount, type, withdrawal_id)

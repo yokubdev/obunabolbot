@@ -73,7 +73,7 @@ function Moderation() {
 
 type Row = Withdrawal & { owner_name: string; card_number: string };
 
-/** Platform operator: manual payouts until ATMOS card payouts are switched on. */
+/** Platform operator: manual payouts while PAYOUT_PROVIDER=manual, and payouts stuck at the provider. */
 export default function Platform() {
   const { data, error, loading, reload } = useApi<Row[]>("/api/platform/withdrawals");
   if (loading && !data) return <Spinner />;
@@ -94,7 +94,10 @@ export default function Platform() {
           <div className="flex flex-1 flex-col">
             <span className="font-semibold">{som(w.amount)} · {w.owner_name}</span>
             <span className="font-mono text-sm">{w.card_number.replace(/(\d{4})(?=\d)/g, "$1 ")}</span>
-            <span className="text-xs text-muted">{date(w.created_at)}</span>
+            <span className="text-xs text-muted">{date(w.created_at)}{w.is_auto ? " · avtomatik" : ""}</span>
+            {w.status === "processing" && (
+              <span className="text-xs text-warn">Provayderga yuborilgan, javob kelmagan. Provayder kabinetida tekshirib, keyin belgilang.</span>
+            )}
           </div>
           <Button variant="outline" onClick={() => act(w.id, "reject")}>Rad etish</Button>
           <Button onClick={() => act(w.id, "paid")}>O'tkazildi</Button>

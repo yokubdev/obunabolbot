@@ -5,7 +5,11 @@ export interface TgUser {
   username?: string;
 }
 
-export interface Owner { id: number; tg_id: number; name: string; username: string | null; created_at: Date }
+export interface Owner {
+  id: number; tg_id: number; name: string; username: string | null; created_at: Date;
+  /** Encrypted payout card (cardvault); never leaves the server. */
+  payout_card_enc: string | null; payout_card_last4: string | null; auto_payout: boolean;
+}
 export interface Subscriber { id: number; tg_id: number; name: string; username: string | null; created_at: Date }
 export interface Channel {
   id: number; owner_id: number; tg_chat_id: number; title: string; slug: string;
@@ -34,7 +38,9 @@ export interface Payment {
 }
 export interface Withdrawal {
   id: number; owner_id: number; amount: number; /** Last 4 digits only. */ card_number: string; card_enc: string | null;
-  status: "pending" | "paid" | "rejected"; note: string | null; created_at: Date; processed_at: Date | null;
+  status: "pending" | "processing" | "paid" | "rejected"; note: string | null; created_at: Date; processed_at: Date | null;
+  /** Payout provider that was asked to send it, and its reference; null while pending or when paid by hand. */
+  provider: string | null; provider_tx_id: string | null; attempted_at: Date | null; is_auto: boolean;
 }
 
 export const displayName = (u: TgUser) => [u.first_name, u.last_name].filter(Boolean).join(" ");

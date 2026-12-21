@@ -23,6 +23,8 @@ export interface AppConfig {
   webDist: string;
   /** AES-256 key for payout card numbers (CARD_ENC_KEY, 32 bytes base64). */
   cardKey: Buffer;
+  /** "manual" (an admin pays from the platform panel) or "mock"; a real provider is added once contracted. */
+  payoutProvider: "manual" | "mock";
   atmos: { mock: boolean; baseUrl: string; consumerKey: string; consumerSecret: string; storeId: string };
 }
 
@@ -55,6 +57,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     jobsIntervalSec: Number(env.JOBS_INTERVAL_SEC ?? 0),
     webDist: env.WEB_DIST ?? "",
     platformAdminIds: (env.PLATFORM_ADMIN_IDS ?? "").split(",").map((s) => Number(s.trim())).filter(Boolean),
+    payoutProvider: parsePayoutProvider(env),
     atmos: {
       mock: env.ATMOS_MOCK !== "false",
       baseUrl: env.ATMOS_BASE_URL ?? "https://apigw.atmos.uz",
@@ -63,4 +66,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       storeId: env.ATMOS_STORE_ID ?? "",
     },
   };
+}
+
+function parsePayoutProvider(env: NodeJS.ProcessEnv): "manual" | "mock" {
+  const v = env.PAYOUT_PROVIDER ?? "manual";
+  if (v !== "manual" && v !== "mock") throw new Error(`PAYOUT_PROVIDER=${v} is not supported yet (manual | mock)`);
+  if (v === "mock" && env.NODE_ENV === "production") throw new Error("PAYOUT_PROVIDER=mock is not allowed in production");
+  return v;
 }

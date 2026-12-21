@@ -5,8 +5,10 @@ import { date, som } from "../../lib/format";
 import { haptic } from "../../lib/telegram";
 import type { WalletFull } from "../../lib/types";
 import { useApi } from "../../lib/useApi";
-import { Badge, Button, Card, ErrorBox, Field, Icon, SectionTitle, Sheet, Spinner, Stat } from "../../components/ui";
+import { Badge, Button, Card, ErrorBox, Field, Icon, SectionTitle, Sheet, Spinner, Stat, Toggle } from "../../components/ui";
 import type { OwnerCtx } from "./OwnerLayout";
+
+const fmtCard = (v: string) => v.replace(/\D/g, "").slice(0, 16).replace(/(\d{4})(?=\d)/g, "$1 ");
 
 const LABEL: Record<string, string> = {
   payment: "To'lov", commission: "Komissiya", withdrawal: "Kartaga yechildi", withdrawal_reversal: "Qaytarildi",
@@ -16,6 +18,8 @@ export default function Kassa() {
   const { overview, reload: reloadOverview } = useOutletContext<OwnerCtx>();
   const { data, error, loading, reload } = useApi<WalletFull>("/api/owner/wallet");
   const [open, setOpen] = useState(false);
+  const [cardOpen, setCardOpen] = useState(false);
+  const [newCard, setNewCard] = useState("");
   const [amount, setAmount] = useState("");
   const [card, setCard] = useState("");
   const [err, setErr] = useState<string | null>(null);
@@ -24,14 +28,12 @@ export default function Kassa() {
   if (loading && !data) return <Spinner />;
   if (error || !data) return <ErrorBox error={error ?? new Error("Xatolik")} onRetry={reload} />;
 
-  const withdraw = async () => {
+  const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
     setErr(null);
     try {
-      await api("/api/owner/withdrawals", { body: { amount: Math.round(Number(amount.replace(/\s/g, "")) * 100), cardNumber: card } });
+      await fn();
       haptic("success");
-      setOpen(false);
-      setAmount("");
       await Promise.all([reload(), reloadOverview()]);
     } catch (e) {
       haptic("error");
@@ -40,6 +42,26 @@ export default function Kassa() {
       setBusy(false);
     }
   };
+  const payout = data.payout;
+  // With a saved card the field is optional: leave it empty to pay to the saved one.
+  const withdraw = () =>
+    run(async () => {
+      await api("/api/owner/withdrawals", {
+        body: { amount: Math.round(Number(amount.replace(/\s/g, "")) * 100), ...(card ? { cardNumber: card } : {}) },
+      });
+      setOpen(false);
+      setAmount("");
+      setCard("");
+    });
+  const saveCard = () =>
+    run(async () => {
+      await api("/api/owner/payout-card", { body: { cardNumber: newCard } });
+      setCardOpen(false);
+      setNewCard("");
+    });
+  const toggleAuto = (on: boolean) =>
+    run(() => api("/api/owner/payout-settings", { method: "PATCH", body: { autoPayout: on } }));
+  const eta = payout.instantPayouts ? "Pul bir necha daqiqada kartangizga tushadi." : "Pul 1 ish kuni ichida kartangizga tushadi.";
 
   return (
     <div className="flex flex-col gap-6">
@@ -59,6 +81,23 @@ export default function Kassa() {
         <Stat label="24 soatda ochiladi" value={som(data.pending)} note="Yangi to'lovlar ushlab turiladi" />
         <Stat label="Shu oy komissiya" value={som(data.commissionThisMonth)} />
       </div>
+
+      <section className="flex flex-col gap-3">
+        <SectionTitle>Pul tushadigan karta</SectionTitle>
+        <Card className="flex flex-col gap-1 p-2">
+          <div className="flex items-center gap-3 px-2 py-2">
+            <span className="flex size-9 items-center justify-center rounded-full bg-accent-soft text-accent"><Icon name="card" size={16} /></span>
+            <div className="flex flex-1 flex-col">
+              <span className="text-sm font-medium">{payout.card ?? "Karta saqlanmagan"}</span>
+              <span className="text-xs text-muted">Uzcard yoki Humo. Raqam shifrlangan holda saqlanadi.</span>
+            </div>
+            <Button variant="soft" onClick={() => { setErr(null); setCardOpen(true); }}>{payout.card ? "O'zgartirish" : "Qo'shish"}</Button>
+          </div>
+          <Toggle on={payout.autoPayout} onChange={(on) => !busy && toggleAuto(on)} label="Avtomatik o'tkazish"
+            hint={payout.card ? "Har kuni yechish mumkin bo'lgan pul shu kartaga o'zi o'tadi (kamida 10 000 so'm)" : "Avval kartani qo'shing"} />
+        </Card>
+        {err && !open && !cardOpen && <p role="alert" className="text-sm text-warn">{err}</p>}
+      </section>
 
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="flex flex-col gap-3">
@@ -89,8 +128,8 @@ export default function Kassa() {
             {data.withdrawals.length === 0 && <p className="p-6 text-center text-sm text-muted">Hali so'rov yo'q.</p>}
             {data.withdrawals.map((w) => (
               <div key={w.id} className="flex items-center gap-3 px-4 py-3 text-sm">
-                <div className="flex flex-1 flex-col"><span className="font-medium">{som(w.amount)}</span><span className="text-xs text-muted">{date(w.created_at)} · {w.card_number}</span></div>
-                {w.status === "paid" ? <Badge tone="ok">O'tkazildi</Badge> : w.status === "pending" ? <Badge tone="warn">Jarayonda</Badge> : <Badge>Rad etildi</Badge>}
+                <div className="flex flex-1 flex-col"><span className="font-medium">{som(w.amount)}</span><span className="text-xs text-muted">{date(w.created_at)} · {w.card_number}{w.is_auto ? " · avtomatik" : ""}</span>{w.status === "rejected" && w.note && <span className="text-xs text-warn">{w.note}</span>}</div>
+                {w.status === "paid" ? <Badge tone="ok">O'tkazildi</Badge> : w.status === "rejected" ? <Badge>Qaytarildi</Badge> : <Badge tone="warn">Jarayonda</Badge>}
               </div>
             ))}
           </Card>
@@ -99,11 +138,19 @@ export default function Kassa() {
 
       <Sheet open={open} onClose={() => setOpen(false)} title="Pulni yechish">
         <Field label="Summa (so'm)" inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value.replace(/[^\d]/g, ""))} />
-        <Field label="Karta (Uzcard / Humo)" inputMode="numeric" placeholder="9860 0000 0000 0000" value={card}
-          onChange={(e) => setCard(e.target.value.replace(/\D/g, "").slice(0, 16).replace(/(\d{4})(?=\d)/g, "$1 "))} />
-        <p className="px-1 text-xs text-muted">Pul 1 ish kuni ichida kartangizga tushadi. Eng kam summa 10 000 so'm.</p>
+        <Field label={payout.card ? `Karta (bo'sh qoldirsangiz: ${payout.card})` : "Karta (Uzcard / Humo)"} inputMode="numeric"
+          placeholder="9860 0000 0000 0000" value={card} onChange={(e) => setCard(fmtCard(e.target.value))} />
+        <p className="px-1 text-xs text-muted">{eta} Eng kam summa 10 000 so'm.</p>
         {err && <p role="alert" className="text-sm text-warn">{err}</p>}
-        <Button size="lg" disabled={busy || !amount || card.length < 19} onClick={withdraw}>{busy ? "Yuborilmoqda…" : "Tasdiqlash"}</Button>
+        <Button size="lg" disabled={busy || !amount || (card ? card.length < 19 : !payout.card)} onClick={withdraw}>{busy ? "Yuborilmoqda…" : "Tasdiqlash"}</Button>
+      </Sheet>
+
+      <Sheet open={cardOpen} onClose={() => setCardOpen(false)} title="Pul tushadigan karta">
+        <Field label="Karta (Uzcard / Humo)" inputMode="numeric" autoComplete="cc-number" placeholder="9860 0000 0000 0000"
+          value={newCard} onChange={(e) => setNewCard(fmtCard(e.target.value))} />
+        <p className="px-1 text-xs text-muted">Daromadingiz shu kartaga o'tkaziladi. Karta o'z nomingizga bo'lishi kerak.</p>
+        {err && <p role="alert" className="text-sm text-warn">{err}</p>}
+        <Button size="lg" disabled={busy || newCard.length < 19} onClick={saveCard}>{busy ? "Saqlanmoqda…" : "Saqlash"}</Button>
       </Sheet>
     </div>
   );
