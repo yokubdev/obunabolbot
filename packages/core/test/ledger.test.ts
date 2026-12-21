@@ -5,6 +5,7 @@ import {
   registerChannel, rejectWithdrawal, releasePaymentClaim, requestWithdrawal, upsertOwner, upsertSubscriber, assertCheckoutRate,
   updateChannel, createPlan as addPlan, createPromo, resolvePromo, listPromos, setPromoActive, getPlan, startTrial, acceptRules, screenText, screenChannel, reportChannel, setModeration, listModeration,
   recordCharge, markPaymentFailed, listUnbookedCharges, encryptLegacySecrets, isEncrypted,
+  savePayoutCard, setAutoPayout, getPayoutSettings, claimPendingPayouts,
   type Sql,
 } from "../src/index.js";
 
@@ -95,6 +96,25 @@ d("virtual cashbox", () => {
     ]);
     expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
     expect((await getWallet(sql, owner.id)).available).toBe(1_410_000);
+  });
+
+  it("keeps one encrypted payout card per owner and pays to it by default", async () => {
+    const { owner, plan, sub } = await setup();
+    await pay(sub.id, plan.id);
+    await expect(setAutoPayout(sql, owner.id, true)).rejects.toThrow(/kartani saqlang/);
+    await expect(requestWithdrawal(sql, owner.id, 1_000_000, null, KEY)).rejects.toThrow(/kartani saqlang/);
+    expect(await savePayoutCard(sql, owner.id, "9860 1234 5678 4417", KEY)).toEqual({ card: "•••• 4417", autoPayout: false });
+    const [o] = await sql<{ payout_card_enc: string }[]>`SELECT payout_card_enc FROM owners WHERE id = ${owner.id}`;
+    expect(o!.payout_card_enc).not.toContain("9860");
+    expect(decryptCard(o!.payout_card_enc, KEY)).toBe("9860123456784417");
+    expect((await setAutoPayout(sql, owner.id, true)).autoPayout).toBe(true);
+    const w = await requestWithdrawal(sql, owner.id, 1_000_000, null, KEY);
+    expect(w.card_number).toBe("4417");
+    expect(decryptCard(w.card_enc!, KEY)).toBe("9860123456784417");
+    // Two schedulers claiming at once: each payout goes to exactly one of them.
+    const [a, b] = await Promise.all([claimPendingPayouts(sql, "mock"), claimPendingPayouts(sql, "mock")]);
+    expect(a.length + b.length).toBe(1);
+    expect((await getPayoutSettings(sql, owner.id)).card).toBe("•••• 4417");
   });
 
   it("returns money to the cashbox when a withdrawal is rejected", async () => {

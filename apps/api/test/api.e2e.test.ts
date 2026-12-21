@@ -98,6 +98,22 @@ d("API end to end (mock ATMOS, fake Telegram)", () => {
     expect(wallet.body.available).toBe(410_000);
     expect(wallet.body.withdrawals[0].status).toBe("paid");
     expect(JSON.stringify(wallet.body)).not.toMatch(/card_enc|9860123456784417/);
+    expect(wallet.body.payout).toEqual({ card: null, autoPayout: false, instantPayouts: false });
+  });
+
+  it("saves the owner's payout card and switches auto-payout on", async () => {
+    const http = request(app.getHttpServer());
+    await http.patch("/api/owner/payout-settings").set("Authorization", as(111)).send({ autoPayout: true }).expect(400);
+    await http.post("/api/owner/payout-card").set("Authorization", as(111)).send({ cardNumber: "1234" }).expect(400);
+    await http.post("/api/owner/payout-card").set("Authorization", as(222)).send({ cardNumber: "9860123456785555" }).expect(403);
+    const saved = await http.post("/api/owner/payout-card").set("Authorization", as(111))
+      .send({ cardNumber: "9860 1234 5678 5555" }).expect(201);
+    expect(saved.body).toEqual({ card: "•••• 5555", autoPayout: false });
+    const on = await http.patch("/api/owner/payout-settings").set("Authorization", as(111)).send({ autoPayout: true }).expect(200);
+    expect(on.body.autoPayout).toBe(true);
+    const wallet = await http.get("/api/owner/wallet").set("Authorization", as(111)).expect(200);
+    expect(wallet.body.payout).toMatchObject({ card: "•••• 5555", autoPayout: true });
+    expect(JSON.stringify(wallet.body)).not.toMatch(/9860123456785555/);
   });
 
   it("lets an owner manage plans but not another owner's", async () => {

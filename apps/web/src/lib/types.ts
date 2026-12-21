@@ -27,8 +27,12 @@ export interface LedgerRow {
   id: number; amount: number; type: "payment" | "commission" | "withdrawal" | "withdrawal_reversal";
   created_at: string; available_at: string; subscriber_name: string | null; plan_title: string | null; card_number: string | null;
 }
-export interface Withdrawal { id: number; amount: number; card_number: string; status: "pending" | "paid" | "rejected"; note: string | null; created_at: string }
-export interface WalletFull extends Wallet { ledger: LedgerRow[]; withdrawals: Withdrawal[] }
+export interface Withdrawal {
+  id: number; amount: number; card_number: string; status: "pending" | "processing" | "paid" | "rejected";
+  note: string | null; created_at: string; is_auto: boolean;
+}
+export interface PayoutSettings { card: string | null; autoPayout: boolean; instantPayouts: boolean }
+export interface WalletFull extends Wallet { ledger: LedgerRow[]; withdrawals: Withdrawal[]; payout: PayoutSettings }
 export interface Me { user: { id: number; first_name: string }; isOwner: boolean; isPlatformAdmin: boolean; botUsername: string }
 
 export interface Promo {

@@ -2,8 +2,10 @@ import type { Api } from "grammy";
 import {
   claimDueRenewals, claimReminders, commissionFor, confirmPayment, createPayment, decryptCard, expireDue, formatSom, getPlan,
   listUnbookedCharges, markPaymentFailed, recordCharge, stopAutoRenew, type LedgerConfig, type Sql,
+  claimPendingPayouts, createAutoWithdrawals, listStuckPayouts, markWithdrawalPaid, rejectWithdrawal, releasePayout,
+  setPayoutReference, type PayoutRow,
 } from "@obuna/core";
-import type { CardPaymentProvider } from "@obuna/atmos";
+import type { CardPaymentProvider, PayoutProvider, PayoutResult } from "@obuna/atmos";
 import { grantAccess, notifyOwnerSale, notifyRenewed, revokeAccess, sendReminder, webAppButton } from "@obuna/telegram";
 
 export interface JobDeps {
@@ -14,6 +16,8 @@ export interface JobDeps {
   /** CARD_ENC_KEY: saved card tokens are stored encrypted. */
   cardKey: Buffer;
   webAppUrl: string;
+  /** Sends owners' payouts to their cards; null/absent = manual payouts from the platform panel. */
+  payouts?: PayoutProvider | null;
   log?: (msg: string) => void;
 }
 
@@ -21,7 +25,7 @@ export interface JobDeps {
 export async function runJobs(d: JobDeps) {
   const log = d.log ?? (() => {});
   const renewUrl = (slug: string) => `${d.webAppUrl}/c/${slug}`;
-  const stats = { reconciled: 0, renewed: 0, renewFailed: 0, reminded: 0, expired: 0 };
+  const stats = { reconciled: 0, renewed: 0, renewFailed: 0, reminded: 0, expired: 0, payoutsCreated: 0, paidOut: 0, payoutsFailed: 0 };
 
   // Cards that were charged but whose booking failed (crash, DB error): book them and send what was missed.
   // confirmPayment locks the row and is idempotent, so a request finishing the same payment is harmless.
@@ -112,5 +116,64 @@ export async function runJobs(d: JobDeps) {
       tgChatId: r.tg_chat_id, tgUserId: r.subscriber_tg_id, channelTitle: r.channel_title, renewUrl: renewUrl(r.channel_slug),
     }).catch((e) => log(`revoke failed: ${e}`));
   }
+  await runPayouts(d, stats, log);
   return stats;
+}
+
+type Stats = { payoutsCreated: number; paidOut: number; payoutsFailed: number };
+
+/**
+ * Owners' money to their cards: create the day's automatic payouts, send pending ones through the
+ * provider, and settle the ones whose outcome was unknown. Each payout is claimed before it is sent,
+ * and one with an unknown outcome is only ever resolved by asking the provider, so nothing is paid twice.
+ */
+async function runPayouts(d: JobDeps, stats: Stats, log: (m: string) => void) {
+  stats.payoutsCreated += (await createAutoWithdrawals(d.sql, d.cardKey)).created.length;
+  const provider = d.payouts;
+  if (!provider) return;
+
+  const settle = async (w: PayoutRow, r: PayoutResult) => {
+    if (r.status === "paid") {
+      await markWithdrawalPaid(d.sql, w.id, r.providerTxId);
+      stats.paidOut++;
+      await d.api.sendMessage(w.owner_tg_id, `✅ ${formatSom(w.amount)} •••• ${w.card_number.slice(-4)} kartangizga o'tkazildi.`).catch(() => {});
+    } else if (r.status === "failed") {
+      await rejectWithdrawal(d.sql, w.id, r.error ?? "provayder rad etdi");
+      stats.payoutsFailed++;
+      await d.api.sendMessage(w.owner_tg_id,
+        `⚠️ ${formatSom(w.amount)} •••• ${w.card_number.slice(-4)} kartaga o'tmadi: ${r.error ?? "provayder rad etdi"}. ` +
+          `Pul kassangizga qaytarildi. Kartani tekshiring yoki boshqasini saqlang.`).catch(() => {});
+    } else if (r.status === "processing") {
+      if (r.providerTxId) await setPayoutReference(d.sql, w.id, r.providerTxId);
+    } else {
+      await releasePayout(d.sql, w.id);
+    }
+  };
+
+  for (const w of await claimPendingPayouts(d.sql, provider.name)) {
+    let card: string;
+    try {
+      card = decryptCard(w.card_enc!, d.cardKey);
+    } catch (e) {
+      // Wrong CARD_ENC_KEY: nothing was sent, so the money goes back and an admin looks at it.
+      await rejectWithdrawal(d.sql, w.id, "karta ma'lumotini o'qib bo'lmadi");
+      stats.payoutsFailed++;
+      log(`payout ${w.id}: card unreadable (${(e as Error).message})`);
+      continue;
+    }
+    try {
+      await settle(w, await provider.payout({ withdrawalId: w.id, amount: w.amount, cardNumber: card }));
+    } catch (e) {
+      // Unknown outcome: stays 'processing' and is resolved below on a later pass by asking the provider.
+      log(`payout ${w.id}: outcome unknown, will check status (${(e as Error).message})`);
+    }
+  }
+
+  for (const w of await listStuckPayouts(d.sql, provider.name)) {
+    try {
+      await settle(w, await provider.status({ withdrawalId: w.id, providerTxId: w.provider_tx_id }));
+    } catch (e) {
+      log(`payout ${w.id}: status check failed (${(e as Error).message})`);
+    }
+  }
 }

@@ -52,13 +52,19 @@ TEST_DATABASE_URL=postgres://localhost/obuna_test pnpm test
 1. Obunachi to'laydi → ATMOS'da platformaning bitta kassasiga tushadi.
 2. `ledger_entries` ga ikki yozuv: `+to'lov` va `−komissiya` (24 soat ushlab turiladi).
 3. Kassa balansi har doim `SUM(ledger_entries.amount)`, alohida saqlanmaydi.
-4. Ega pul yechadi → `−withdrawal` yozuvi darhol, so'rov `pending`.
-5. Hozircha platforma admini pulni qo'lda o'tkazib `/platform` da "O'tkazildi" bosadi;
-   rad etilsa, pul kassaga qaytadi. ATMOS kartaga payout yoqilgach, shu qadam avtomatlashtiriladi.
+4. Ega pul tushadigan kartasini bir marta saqlaydi (shifrlangan). "Avtomatik o'tkazish" yoqilsa,
+   rejalashtiruvchi kuniga bir marta yechish mumkin bo'lgan butun summani shu kartaga so'rov qilib qo'yadi.
+   Ega paneldan qo'lda ham yechishi mumkin. Har ikkisida `−withdrawal` yozuvi darhol, so'rov `pending`.
+5. `PAYOUT_PROVIDER` ulangan bo'lsa, rejalashtiruvchi so'rovni `processing` qilib band qiladi va
+   payout provayderiga yuboradi: `paid` bo'lsa egaga xabar boradi, `failed` bo'lsa pul kassaga qaytadi.
+   Javob kelmasa (timeout), so'rov qayta yuborilmaydi: 10 daqiqadan keyin provayderdan holati so'raladi.
+   `PAYOUT_PROVIDER=manual` da platforma admini pulni qo'lda o'tkazib `/platform` da "O'tkazildi" bosadi.
 
 ## Production'dan oldin
 
 - ATMOS sandbox kalitlari bilan `ATMOS_MOCK=false` sinovi (endpointlar docs.atmos.uz bo'yicha yozilgan, real kalit bilan tekshirilmagan).
 - Karta raqamlarini (`withdrawals.card_number`) shifrlash.
-- ATMOS'dan kartaga payout va litsenziya masalasini tasdiqlash.
+- Payout provayderi bilan shartnoma (ATMOS, Multicard yoki Octobank) va `PayoutProvider` ning real klienti
+  (`packages/atmos/src/payout.ts`). ATMOS'ning ochiq hujjatlarida payout API yo'q, uni shartnoma bilan so'rash kerak.
+- Litsenziya masalasini yurist va provayder bilan tasdiqlash.
 - Kunlik solishtirish (ATMOS hisoboti ↔ `payments`).

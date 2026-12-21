@@ -1,6 +1,6 @@
 import { Bot } from "grammy";
 import { createDb, encryptLegacySecrets, migrate, parseCardKey } from "@obuna/core";
-import { providerFromEnv } from "@obuna/atmos";
+import { payoutProviderFromEnv, providerFromEnv } from "@obuna/atmos";
 import { registerHandlers } from "./handlers.js";
 import { runJobs } from "./jobs.js";
 
@@ -27,13 +27,14 @@ bot.catch((err) => console.error("bot error", err.error));
 
 const ledger = { commissionBps: Number(env.COMMISSION_BPS ?? 1000), holdHours: Number(env.HOLD_HOURS ?? 24) };
 const provider = providerFromEnv(env);
+const payouts = payoutProviderFromEnv(env);
 let running = false;
 const tick = async () => {
   if (running) return;
   running = true;
   try {
-    const s = await runJobs({ sql, api: bot.api, provider, ledger, cardKey, webAppUrl, log: console.warn });
-    if (s.reconciled || s.renewed || s.renewFailed || s.reminded || s.expired) console.log("jobs", s);
+    const s = await runJobs({ sql, api: bot.api, provider, payouts, ledger, cardKey, webAppUrl, log: console.warn });
+    if (Object.values(s).some(Boolean)) console.log("jobs", s);
   } catch (e) {
     console.error("jobs failed", e);
   } finally {
