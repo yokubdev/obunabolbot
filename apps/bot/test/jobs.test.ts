@@ -2,8 +2,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Api } from "grammy";
 import {
   confirmPayment, createDb, createPayment, createPlan, getWallet, migrate, registerChannel, upsertOwner, upsertSubscriber,
-  type Sql, acceptRules, encryptCard, recordCharge } from "@obuna/core";
-import { MockProvider } from "@obuna/atmos";
+  type Sql, acceptRules, encryptCard, recordCharge, savePayoutCard, setAutoPayout, requestWithdrawal } from "@obuna/core";
+import { MockPayoutProvider, MockProvider, type PayoutProvider } from "@obuna/atmos";
 import { runJobs } from "../src/jobs.js";
 
 const url = process.env.TEST_DATABASE_URL;
@@ -112,5 +112,100 @@ d("scheduler", () => {
     expect(api.sendMessage).toHaveBeenCalledWith(4, expect.stringContaining("Yangi to'lov"));
     const again = await runJobs({ sql, api: api as unknown as Api, provider: new MockProvider(), ledger, cardKey, webAppUrl: "https://app" });
     expect(again.reconciled).toBe(0);
+  });
+
+  describe("automatic payouts", () => {
+    let n = 100;
+    async function earner(card: string, auto = true) {
+      const id = ++n;
+      const owner = await upsertOwner(sql, { id, first_name: `Payee${id}` });
+      const ch = await registerChannel(sql, owner.id, { id: -id * 10, title: `Kanal ${id}` });
+      await acceptRules(sql, owner.id, ch.id);
+      const plan = await createPlan(sql, owner.id, ch.id, { title: "1 oy", duration_days: 30, price: 5_000_000 });
+      const s = await upsertSubscriber(sql, { id: id * 10, first_name: "Sub" });
+      const { payment } = await createPayment(sql, { subscriberId: s.id, planId: plan.id, provider: "mock", autoRenew: false });
+      await confirmPayment(sql, payment.id, ledger);
+      await savePayoutCard(sql, owner.id, card, cardKey);
+      if (auto) await setAutoPayout(sql, owner.id, true);
+      return owner;
+    }
+    const jobs = (payouts: PayoutProvider | null) =>
+      runJobs({ sql, api: api as unknown as Api, provider: new MockProvider(), payouts, ledger, cardKey, webAppUrl: "https://app" });
+    const withdrawalsOf = (ownerId: number) =>
+      sql<{ id: number; status: string; amount: number; is_auto: boolean; provider_tx_id: string | null }[]>`
+        SELECT id, status, amount::int, is_auto, provider_tx_id FROM withdrawals WHERE owner_id = ${ownerId} ORDER BY id`;
+
+    it("sends the whole balance to the saved card once a day and tells the owner", async () => {
+      const owner = await earner("9860123456784417");
+      const payouts = new MockPayoutProvider();
+      const send = vi.spyOn(payouts, "payout");
+      const r = await jobs(payouts);
+      expect(r).toMatchObject({ payoutsCreated: expect.any(Number), paidOut: expect.any(Number) });
+      const [w] = await withdrawalsOf(owner.id);
+      expect(w).toMatchObject({ status: "paid", amount: 4_500_000, is_auto: true, provider_tx_id: `mockpay:${w!.id}` });
+      expect(send).toHaveBeenCalledWith({ withdrawalId: w!.id, amount: 4_500_000, cardNumber: "9860123456784417" });
+      expect((await getWallet(sql, owner.id)).available).toBe(0);
+      expect(api.sendMessage).toHaveBeenCalledWith(owner.tg_id, expect.stringContaining("kartangizga o'tkazildi"));
+      // New money the same day waits for tomorrow's payout.
+      await sql`INSERT INTO ledger_entries (owner_id, amount, type) VALUES (${owner.id}, 2000000, 'withdrawal_reversal')`;
+      await jobs(payouts);
+      expect(await withdrawalsOf(owner.id)).toHaveLength(1);
+    });
+
+    it("returns refused payouts to the cashbox", async () => {
+      const owner = await earner("9860123456780000");
+      await jobs(new MockPayoutProvider());
+      const [w] = await withdrawalsOf(owner.id);
+      expect(w!.status).toBe("rejected");
+      expect((await getWallet(sql, owner.id)).available).toBe(4_500_000);
+      expect(api.sendMessage).toHaveBeenCalledWith(owner.tg_id, expect.stringContaining("kassangizga qaytarildi"));
+    });
+
+    it("never re-sends a payout whose outcome is unknown; asks the provider instead", async () => {
+      const owner = await earner("9860123456784417");
+      const payouts = new MockPayoutProvider();
+      const flaky: PayoutProvider = {
+        name: "mock",
+        payout: vi.fn(async (a) => { await payouts.payout(a); throw new Error("timeout"); }),
+        status: vi.fn((a) => payouts.status(a)),
+      };
+      await jobs(flaky);
+      let [w] = await withdrawalsOf(owner.id);
+      expect(w!.status).toBe("processing");
+      await jobs(flaky); // too early for a status check, and never sent again
+      expect(flaky.payout).toHaveBeenCalledTimes(1);
+      expect(flaky.status).not.toHaveBeenCalled();
+      await sql`UPDATE withdrawals SET attempted_at = now() - interval '11 minutes' WHERE id = ${w!.id}`;
+      await jobs(flaky);
+      [w] = await withdrawalsOf(owner.id);
+      expect(w!.status).toBe("paid");
+      expect(flaky.payout).toHaveBeenCalledTimes(1);
+    });
+
+    it("sends again only when the provider says it never got the payout", async () => {
+      const owner = await earner("9860123456784417");
+      const payouts = new MockPayoutProvider();
+      const lost: PayoutProvider = {
+        name: "mock",
+        payout: vi.fn().mockRejectedValueOnce(new Error("connection reset")).mockImplementation((a) => payouts.payout(a)),
+        status: (a) => payouts.status(a),
+      };
+      await jobs(lost);
+      const [w] = await withdrawalsOf(owner.id);
+      await sql`UPDATE withdrawals SET attempted_at = now() - interval '11 minutes' WHERE id = ${w!.id}`;
+      await jobs(lost); // status: not_found → back to pending
+      await jobs(lost); // sent for real
+      expect(lost.payout).toHaveBeenCalledTimes(2);
+      expect((await withdrawalsOf(owner.id))[0]!.status).toBe("paid");
+    });
+
+    it("leaves payouts pending for an operator when there is no payout provider", async () => {
+      const owner = await earner("9860123456784417");
+      const manualOwner = await earner("9860123456784417", false);
+      await requestWithdrawal(sql, manualOwner.id, 1_000_000, null, cardKey);
+      await jobs(null);
+      expect((await withdrawalsOf(owner.id)).map((w) => w.status)).toEqual(["pending"]);
+      expect((await withdrawalsOf(manualOwner.id)).map((w) => [w.status, w.is_auto])).toEqual([["pending", false]]);
+    });
   });
 });

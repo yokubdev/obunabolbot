@@ -2,7 +2,7 @@ import { Body, Controller, Get, Inject, Param, ParseIntPipe, Patch, Post, Query,
 import { z } from "zod";
 import {
   acceptRules, screenChannel, createPlan, createPromo, getOwnedChannel, listPromos, setPromoActive, getOwnerStats, getWallet, listLedger, listOwnerChannels, listOwnerSubscribers,
-  listPlans, listWithdrawals, requestWithdrawal, updateChannel, updatePlan, type Owner, type OwnerSubFilter, type Sql,
+  listPlans, listWithdrawals, requestWithdrawal, getPayoutSettings, savePayoutCard, setAutoPayout, updateChannel, updatePlan, type Owner, type OwnerSubFilter, type Sql,
   type Withdrawal,
 } from "@obuna/core";
 import { CurrentOwner, OwnerGuard, TelegramAuthGuard } from "../common/auth.js";
@@ -28,7 +28,10 @@ const ChannelPatch = z.object({
   welcomeText: z.string().max(1000).optional(),
   trialDays: z.number().int().min(0).max(30).optional(),
 });
-const WithdrawBody = z.object({ amount: z.number().int().positive(), cardNumber: z.string().max(32) });
+// No card number: pay to the saved payout card.
+const WithdrawBody = z.object({ amount: z.number().int().positive(), cardNumber: z.string().max(32).optional() });
+const PayoutCardBody = z.object({ cardNumber: z.string().max(32) }).strict();
+const PayoutSettingsBody = z.object({ autoPayout: z.boolean() }).strict();
 const ChannelPatchStrict = ChannelPatch.strict();
 const PromoBody = z.object({
   code: z.string().trim().min(3).max(20),
@@ -43,7 +46,7 @@ const PromoPatch = z.object({ isActive: z.boolean() }).strict();
 /** What an owner may see of a payout: never the encrypted card blob. */
 const publicWithdrawal = (w: Withdrawal) => ({
   id: w.id, amount: w.amount, status: w.status, note: w.note, created_at: w.created_at, processed_at: w.processed_at,
-  card_number: `•••• ${w.card_number.slice(-4)}`,
+  card_number: `•••• ${w.card_number.slice(-4)}`, is_auto: w.is_auto,
 });
 
 /** The channel owner's panel: channels, plans, subscribers, revenue and the virtual cashbox. */
@@ -136,21 +139,36 @@ export class OwnerController {
 
   @Get("wallet")
   async wallet(@CurrentOwner() owner: Owner) {
-    const [summary, ledger, withdrawals] = await Promise.all([
+    const [summary, ledger, withdrawals, payout] = await Promise.all([
       getWallet(this.sql, owner.id),
       listLedger(this.sql, owner.id),
       listWithdrawals(this.sql, owner.id),
+      getPayoutSettings(this.sql, owner.id),
     ]);
     return {
       ...summary,
       ledger,
       withdrawals: withdrawals.map(publicWithdrawal),
+      // instantPayouts: a payout provider sends the money; otherwise an operator does within a working day.
+      payout: { ...payout, instantPayouts: this.cfg.payoutProvider !== "manual" },
     };
+  }
+
+  /** The card the owner's money goes to; stored encrypted, shown as the last 4 digits. */
+  @Post("payout-card")
+  payoutCard(@CurrentOwner() owner: Owner, @Body() body: unknown) {
+    return savePayoutCard(this.sql, owner.id, PayoutCardBody.parse(body).cardNumber, this.cfg.cardKey);
+  }
+
+  /** Auto-payout: the withdrawable balance goes to the saved card once a day, without a request. */
+  @Patch("payout-settings")
+  payoutSettings(@CurrentOwner() owner: Owner, @Body() body: unknown) {
+    return setAutoPayout(this.sql, owner.id, PayoutSettingsBody.parse(body).autoPayout);
   }
 
   @Post("withdrawals")
   async withdraw(@CurrentOwner() owner: Owner, @Body() body: unknown) {
     const b = WithdrawBody.parse(body);
-    return publicWithdrawal(await requestWithdrawal(this.sql, owner.id, b.amount, b.cardNumber, this.cfg.cardKey));
+    return publicWithdrawal(await requestWithdrawal(this.sql, owner.id, b.amount, b.cardNumber ?? null, this.cfg.cardKey));
   }
 }

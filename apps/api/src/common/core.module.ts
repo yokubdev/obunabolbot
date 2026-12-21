@@ -1,8 +1,8 @@
 import { Global, Module, type OnApplicationShutdown, Inject } from "@nestjs/common";
 import { Api } from "grammy";
 import { createDb, type Sql } from "@obuna/core";
-import { AtmosProvider, MockProvider } from "@obuna/atmos";
-import { CONFIG, PAYMENTS, SQL, TG_API } from "../tokens.js";
+import { AtmosProvider, MockPayoutProvider, MockProvider } from "@obuna/atmos";
+import { CONFIG, PAYMENTS, PAYOUTS, SQL, TG_API } from "../tokens.js";
 import type { AppConfig } from "../config.js";
 
 @Global()
@@ -28,9 +28,11 @@ export class CoreModule implements OnApplicationShutdown {
                   storeId: cfg.atmos.storeId,
                 }),
         },
+        // null = manual payouts. useFactory, so Nest injects the null instead of failing on a missing provider.
+        { provide: PAYOUTS, useFactory: () => (cfg.payoutProvider === "mock" ? new MockPayoutProvider() : null) },
         { provide: TG_API, useFactory: () => new Api(cfg.botToken) },
       ],
-      exports: [CONFIG, SQL, PAYMENTS, TG_API],
+      exports: [CONFIG, SQL, PAYMENTS, PAYOUTS, TG_API],
     };
   }
 

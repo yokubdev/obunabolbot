@@ -7,6 +7,7 @@ import { createDb } from "./db.js";
 import { migrate } from "./migrate.js";
 import { upsertOwner, upsertSubscriber } from "./users.js";
 import { createDefaultPlans, registerChannel, updateChannel } from "./channels.js";
+import { acceptRules } from "./moderation.js";
 import { confirmPayment, createPayment } from "./payments.js";
 
 const sql = createDb(process.env.DATABASE_URL!, { max: 1 });
@@ -16,6 +17,8 @@ const channel = await registerChannel(sql, owner.id, { id: -1001234567890, title
 await updateChannel(sql, owner.id, channel.id, {
   description: "Haftalik mashg'ulot rejalari, ovqatlanish menyusi va har payshanba jonli efir.",
 });
+// Sales need the owner's consent to the platform rules.
+await acceptRules(sql, owner.id, channel.id);
 const [p1, p3, p12] = await createDefaultPlans(sql, owner.id, channel.id, 4_900_000);
 const names = ["Aziz Rahimov", "Malika Yusupova", "Sevara Nazarova", "Bekzod Aliyev", "Dilnoza Tursunova", "Otabek Saidov", "Nodira Qodirova", "Sardor Ergashev"];
 const cfg = { commissionBps: 1000, holdHours: 24 };
